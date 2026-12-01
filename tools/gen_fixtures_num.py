@@ -98,10 +98,48 @@ def exact_lstsq(a, b):
     return [float(aug[i][n]) for i in range(n)]
 
 
+def gen_roots(rng):
+    coefs = [
+        # Differences of two parabola fits, as in
+        # proc.processing._find_cross_point_between_parabolas_same_direction.
+        [3.1e-6 - -2.4e-6, -2.2e-3 - 1.7e-3, 431.7 - 1620.4],
+        [3.1e-6 - 2.9e-6, -2.2e-3 - -2.1e-3, 431.7 - 520.4],
+        [1.0, -3.0, 2.0], [1.0, 2.0, 5.0], [1.0, 0.0, 4.0], [1.0, 0.0, -4.0],
+        [2.0, 4.0, 2.0], [1.0, -2.0, 1.0 + 1e-12], [1.0, 1e8, 1.0],
+        [0.0, 2.0, -3.0], [0.0, 0.0, 5.0], [0.0, 0.0, 0.0], [3.0, 0.0, 0.0],
+        [2.0, -5.0, 0.0], [0.0, 4.0, 0.0], [-1.5, 0.0, 0.0],
+    ]
+    coefs += (rng.normal(0, 1, (150, 3)) * 10.0 ** rng.integers(-6, 4, (150, 3))).tolist()
+    out = np.full((len(coefs), 6), np.nan)
+    for row, c in zip(out, coefs):
+        r = np.roots(c)
+        row[0], row[1] = r.size, np.iscomplexobj(r)
+        for k, v in enumerate(r):
+            row[2 + 2 * k], row[3 + 2 * k] = v.real, v.imag
+    save("roots_coefs", coefs)
+    save("roots_out", out)
+
+
+def gen_stats(rng):
+    lens = [1, 2, 3, 4, 5, 8, 23, 24, 100, 101]
+    data = np.full((len(lens), max(lens)), np.nan)
+    for row, n in zip(data, lens):
+        row[:n] = np.abs(rng.normal(0, 0.3, n))
+    qs = [0.0, 10.0, 25.0, 50.0, 80.0, 99.9, 100.0]
+    save("stats_data", data)
+    save("stats_len", lens)
+    save("stats_q", qs)
+    save("stats_percentile", [[np.percentile(row[:n], q) for q in qs]
+                              for row, n in zip(data, lens)])
+    save("stats_median", [np.median(row[:n]) for row, n in zip(data, lens)])
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     gen_polyfit(np.random.default_rng(1001))
     gen_lstsq(np.random.default_rng(1002))
+    gen_roots(np.random.default_rng(1003))
+    gen_stats(np.random.default_rng(1004))
 
 
 if __name__ == "__main__":

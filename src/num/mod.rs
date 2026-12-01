@@ -4,6 +4,10 @@
 
 mod linalg;
 mod poly;
+mod roots;
+mod stats;
 
 pub use linalg::lstsq;
 pub use poly::{polyfit, polyval};
+pub use roots::{roots_quadratic, Roots};
+pub use stats::{median, percentile};
