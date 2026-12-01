@@ -141,12 +141,14 @@ fn find_file_matches() {
         "pal4_top.bmp",
         "rgb.bmp",
         "saved.bmp",
+        "saved_rgb.bmp",
+        "saved_rgba.bmp",
     ];
     assert_eq!(found("*.bmp").unwrap(), names(&bmp));
     let gray = ["gray16.png", "gray2.png", "gray4.png", "gray8.png"];
     assert_eq!(found("gray[0-9]*.png").unwrap(), names(&gray));
     assert_eq!(found("rgb?.png").unwrap(), names(&["rgba.png"]));
-    assert_eq!(found("[!a-r]*.bmp").unwrap(), names(&["saved.bmp"]));
+    assert_eq!(found("[!a-r]*.bmp").unwrap(), names(&bmp[7..]));
     assert_eq!(found("coef.txt").unwrap(), names(&["coef.txt"]));
     assert!(found("*.gif").is_err());
     assert!(losa::find_file("no/such/folder/*.png").is_err());

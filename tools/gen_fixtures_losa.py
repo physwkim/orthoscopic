@@ -149,6 +149,43 @@ def images():
     losa.save_image(OUT / "saved_smooth.jpg", np.float32(smooth) * 3.0 - 100.0)
     save("saved_smooth_jpg", losa.load_image(OUT / "saved_smooth.jpg"), np.float32)
 
+    # [row, col, channel] arrays: PIL makes LA, RGB or RGBA of 2, 3 or 4
+    # channels; `.tif` gets the float mean over the shortest axis.
+    color = np.float32(rng.normal(100.0, 30.0, (h, w, 4)))
+    save("save_color", color, np.float32)
+    # No JPEG: PIL halves the chroma of an RGB one, which the Rust encoder
+    # does not, so `save_image_color` refuses it.
+    for mode, formats in (("la", ("png",)), ("rgb", ("png", "bmp", "tif")),
+                          ("rgba", ("png", "bmp"))):
+        for ext in formats:
+            path = OUT / f"saved_{mode}.{ext}"
+            losa.save_image(path, color[:, :, :len(mode)])
+            save(f"saved_{mode}_{ext}", losa.load_image(path, average=False), np.float32)
+    # Nine channels: numpy sums a last axis that long in pairs.
+    nine = np.float32(rng.normal(100.0, 30.0, (h, w, 9)))
+    save("save_nine", nine, np.float32)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        # The mean over the rows, the columns and nine channels.
+        for name, mat in (("rows", color[:2]), ("cols", color.transpose(0, 2, 1)),
+                          ("nine", nine)):
+            losa.save_image(tmp / f"{name}.tif", mat)
+            save(f"saved_{name}_tif", losa.load_image(tmp / f"{name}.tif"), np.float32)
+        # An upper-case suffix is no TIFF to discorpy: the bytes of the PNG.
+        for mode in ("la", "rgb", "rgba"):
+            losa.save_image(tmp / f"{mode}.TIF", color[:, :, :len(mode)])
+            assert np.array_equal(losa.load_image(tmp / f"{mode}.TIF", average=False),
+                                  np.load(OUT / f"saved_{mode}_png.npy")), mode
+        # What PIL cannot make an image of, or cannot write.
+        for name, channels in (("la.bmp", 2), ("la.jpg", 2), ("rgba.jpg", 4),
+                               ("one.png", 1), ("five.png", 5)):
+            try:
+                losa.save_image(tmp / name, nine[:, :, :channels])
+            except (ValueError, TypeError):
+                assert not (tmp / name).exists(), name
+                continue
+            raise AssertionError(name)
+
 
 def hdf():
     rng = np.random.default_rng(12)
@@ -274,6 +311,14 @@ def check(folder):
         got = losa.load_image(folder / f"{name}.jpg")
         print(f"{name}.jpg read by PIL vs discorpy's own file: max |diff| = "
               f"{np.abs(got - want).max()}, mean = {np.abs(got - want).mean():.3f}")
+    for name in ("la.png", "rgb.png", "rgb.bmp", "rgb.tif", "rgba.png", "rgba.bmp",
+                 "la.TIF", "rgb.TIF", "rgba.TIF"):
+        mode, ext = name.split(".")
+        want = np.load(OUT / f"saved_{mode}_{'png' if ext == 'TIF' else ext}.npy")
+        assert np.array_equal(losa.load_image(folder / f"rust_{name}", average=False), want), name
+    for name in ("rows", "cols", "nine"):
+        assert np.array_equal(losa.load_image(folder / f"rust_{name}.tif"),
+                              np.load(OUT / f"saved_{name}_tif.npy")), name
     assert np.array_equal(losa.load_hdf_file(folder / "rust.hdf", "entry/data"),
                           np.load(OUT / "hdf_saved.npy"))
     assert np.array_equal(losa.load_hdf_file(folder / "rust_nested.h5", "a/b/data"),

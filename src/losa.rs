@@ -17,7 +17,7 @@ pub use hdf::{
     find_hdf_key, get_hdf_information, load_hdf_file, load_hdf_object, open_hdf_stream,
     save_hdf_file, HdfData, HdfIndex, HdfInfo, HdfStream,
 };
-pub use img::{load_image, load_image_color, save_image};
+pub use img::{load_image, load_image_color, save_image, save_image_color};
 pub use meta::{load_metadata_json, load_metadata_txt, save_metadata_json, save_metadata_txt};
 
 /// discorpy turns every failure of this module into a `ValueError`.

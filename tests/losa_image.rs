@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ndarray::{Array2, Array3, Axis};
+use ndarray::{s, Array2, Array3, Axis};
 use ndarray_npy::{read_npy, ReadNpyExt};
 use orthoscopic::losa;
 
@@ -146,6 +146,86 @@ fn save_image_jpeg_difference() {
         let (max, mean) = difference(&losa::load_image(&path).unwrap(), &want);
         println!("{file}: max |diff| = {max}, mean = {mean:.4}");
         assert!(max <= limit, "{file}: max |diff| = {max}");
+    }
+}
+
+/// Two, three and four channels are PIL's LA, RGB and RGBA; the BMP of
+/// four reads back as three.
+#[test]
+fn save_image_color_png_bmp_identical_pixels() {
+    let color: Array3<f32> = npy("save_color");
+    for (mode, ext) in [
+        ("la", "png"),
+        ("rgb", "png"),
+        ("rgb", "bmp"),
+        ("rgba", "png"),
+        ("rgba", "bmp"),
+    ] {
+        let mat = color.slice(s![.., .., ..mode.len()]);
+        let want: Array3<f32> = npy(&format!("saved_{mode}_{ext}"));
+        let name = format!("rust_{mode}.{ext}");
+        let path = losa::save_image_color(written(&name), mat, true).unwrap();
+        assert_eq!(losa::load_image_color(&path).unwrap(), want, "{name}");
+        let theirs = losa::load_image_color(fixture(&format!("saved_{mode}.{ext}"))).unwrap();
+        assert_eq!(theirs, want, "discorpy's {mode}.{ext}");
+    }
+    // An upper-case suffix is not a TIFF to discorpy: 8-bit data.
+    for mode in ["la", "rgb", "rgba"] {
+        let mat = color.slice(s![.., .., ..mode.len()]);
+        let want: Array3<f32> = npy(&format!("saved_{mode}_png"));
+        let name = format!("rust_{mode}.TIF");
+        let path = losa::save_image_color(written(&name), mat, true).unwrap();
+        // `gen_fixtures_losa.py --check` reads the gray-alpha one.
+        if mode != "la" {
+            assert_eq!(losa::load_image_color(&path).unwrap(), want, "{name}");
+        }
+    }
+}
+
+/// A TIFF gets the float mean over the shortest axis, summed as numpy
+/// sums it: nine channels in pairs.
+#[test]
+fn save_image_color_tiff_mean() {
+    let color: Array3<f32> = npy("save_color");
+    let nine: Array3<f32> = npy("save_nine");
+    for (name, mat) in [
+        ("rgb", color.slice(s![.., .., ..3])),
+        ("rows", color.slice(s![..2, .., ..])),
+        ("cols", color.view().permuted_axes([0, 2, 1])),
+        ("nine", nine.view()),
+    ] {
+        let want: Array2<f32> = npy(&format!("saved_{name}_tif"));
+        let file = format!("rust_{name}.tif");
+        let path = losa::save_image_color(written(&file), mat, true).unwrap();
+        assert_eq!(losa::load_image(&path).unwrap(), want, "{name}");
+    }
+    let want: Array2<f32> = npy("saved_rgb_tif");
+    assert_eq!(losa::load_image(fixture("saved_rgb.tif")).unwrap(), want);
+}
+
+/// What PIL makes no image of (one or five channels) or does not write in
+/// the format, and the RGB JPEG, which PIL writes with half the chroma
+/// resolution and the encoder here cannot; no file is left.
+#[test]
+fn save_image_color_errors() {
+    let nine: Array3<f32> = npy("save_nine");
+    for (name, channels) in [
+        ("rust_la.bmp", 2),
+        ("rust_la.jpg", 2),
+        ("rust_rgba.jpg", 4),
+        ("rust_rgb.jpg", 3),
+        ("rust_rgb.jpeg", 3),
+        ("rust_one.png", 1),
+        ("rust_five.png", 5),
+        ("rust_rgb.xyz", 3),
+    ] {
+        let mat = nine.slice(s![.., .., ..channels]);
+        let _ = std::fs::remove_file(written(name));
+        assert!(
+            losa::save_image_color(written(name), mat, true).is_err(),
+            "{name}"
+        );
+        assert!(!written(name).exists(), "{name}");
     }
 }
 

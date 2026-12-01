@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use image::codecs::bmp::{BmpDecoder, BmpEncoder};
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ExtendedColorType, ImageFormat, ImageReader};
-use ndarray::{Array2, Array3, ArrayView2, Axis};
+use ndarray::{Array2, Array3, ArrayView2, ArrayView3, Axis};
 use tiff::decoder::DecodingResult;
 
 use super::{get_path, invalid, prepare_output, resolve, suffix};
+use crate::num::np_sum;
 use crate::Result;
 
 /// Samples in row, column, channel order.
@@ -230,6 +231,19 @@ fn read(file_path: &Path) -> Result<Raw> {
     }
 }
 
+/// `numpy.mean` over the first shortest axis, in numpy's order: the last
+/// axis is summed pairwise, the others slice by slice.
+fn mean_shortest(mat: ArrayView3<f32>) -> Array2<f32> {
+    let shape = mat.shape();
+    let axis = (0..3).min_by_key(|&k| shape[k]).expect("three axes");
+    let count = shape[axis] as f32;
+    if axis == 2 {
+        mat.map_axis(Axis(2), |lane| np_sum(&lane.to_vec()) / count)
+    } else {
+        mat.fold_axis(Axis(axis), 0.0f32, |&sum, &v| sum + v) / count
+    }
+}
+
 /// discorpy's `load_image` with `average=True`: a multichannel image is
 /// averaged over its shortest axis, which is the rows when there are fewer
 /// rows than channels.
@@ -239,9 +253,8 @@ pub fn load_image(file_path: impl AsRef<Path>) -> Result<Array2<f32>> {
         return Array2::from_shape_vec((raw.height, raw.width), raw.data).map_err(invalid);
     }
     let shape = [raw.height, raw.width, raw.channels];
-    let axis = (0..3).min_by_key(|&k| shape[k]).expect("three axes");
     let mat = Array3::from_shape_vec(shape, raw.data).map_err(invalid)?;
-    Ok(mat.fold_axis(Axis(axis), 0.0f32, |&sum, &v| sum + v) / shape[axis] as f32)
+    Ok(mean_shortest(mat.view()))
 }
 
 /// discorpy's `load_image` with `average=False`, as `[row, col, channel]`;
@@ -262,35 +275,83 @@ fn to_u8(value: f32) -> u8 {
     }
 }
 
-/// discorpy's `save_image`: `.tif` / `.tiff` keep the 32-bit floats; any
-/// other format is stretched from min..max to 0..=255. Returns the path
-/// written.
-pub fn save_image(
-    file_path: impl AsRef<Path>,
-    mat: ArrayView2<f32>,
+/// discorpy's 8-bit conversion: min..max stretched to 0..=255, a constant
+/// image cast as it is.
+fn stretch(values: impl Iterator<Item = f32> + Clone) -> Vec<u8> {
+    let nmin = values.clone().fold(f32::INFINITY, np_min);
+    let nmax = values.clone().fold(f32::NEG_INFINITY, np_max);
+    if nmax != nmin {
+        values
+            .map(|v| to_u8(255.0 * (v - nmin) / (nmax - nmin)))
+            .collect()
+    } else {
+        values.map(to_u8).collect()
+    }
+}
+
+/// The image `PIL.Image.fromarray` makes of what discorpy hands it.
+enum Pixels {
+    /// Mode F.
+    Float(Vec<f32>),
+    /// Bytes and their channel count: mode L, LA, RGB or RGBA.
+    Bytes(Vec<u8>, usize),
+    /// A third axis of this length, which is no image to `fromarray`.
+    Refused(usize),
+}
+
+/// discorpy compares the suffix as written, PIL in lower case, so only
+/// `.tif` and `.tiff` keep the floats; `.TIF` is an 8-bit TIFF.
+fn keeps_floats(path: &Path) -> bool {
+    let ext = suffix(path);
+    ext == ".tif" || ext == ".tiff"
+}
+
+/// PIL's 32-bit BMP: `BI_RGB` under the 40-byte header, which PIL and
+/// `load_image` read back without the alpha. `BmpEncoder` would write a V4
+/// header with an alpha mask.
+fn write_bmp32(file: &mut impl Write, rgba: &[u8], width: u32, height: u32) -> std::io::Result<()> {
+    let size = 4 * width * height;
+    file.write_all(b"BM")?;
+    for value in [54 + size, 0, 54, 40, width, height] {
+        file.write_all(&value.to_le_bytes())?;
+    }
+    file.write_all(&[1, 0, 32, 0])?;
+    for value in [0, size, 3780, 3780, 0, 0] {
+        file.write_all(&value.to_le_bytes())?;
+    }
+    for row in rgba.chunks_exact(4 * width as usize).rev() {
+        for &[r, g, b, a] in row.as_chunks::<4>().0 {
+            file.write_all(&[b, g, r, a])?;
+        }
+    }
+    Ok(())
+}
+
+/// The tail of discorpy's `save_image`: folder, file name, then PIL's
+/// `fromarray` and `save`.
+fn write(
+    path: PathBuf,
     overwrite: bool,
+    (height, width): (usize, usize),
+    pixels: &Pixels,
 ) -> Result<PathBuf> {
-    let path = resolve(&get_path(file_path.as_ref(), false)?)?;
+    use tiff::encoder::colortype::{Gray32Float, Gray8, RGB8, RGBA8};
     let ext = suffix(&path);
-    let (height, width) = mat.dim();
     let size = |n: usize| u32::try_from(n).map_err(invalid);
     let (height, width) = (size(height)?, size(width)?);
-    // discorpy compares the suffix as written, PIL in lower case, so
-    // `.TIF` is an 8-bit TIFF.
-    let bytes = if ext == ".tif" || ext == ".tiff" {
-        None
-    } else {
-        let nmin = mat.iter().copied().fold(f32::INFINITY, np_min);
-        let nmax = mat.iter().copied().fold(f32::NEG_INFINITY, np_max);
-        Some(if nmax != nmin {
-            mat.iter()
-                .map(|&v| to_u8(255.0 * (v - nmin) / (nmax - nmin)))
-                .collect::<Vec<u8>>()
-        } else {
-            mat.iter().map(|&v| to_u8(v)).collect()
-        })
-    };
     let path = prepare_output(path, overwrite)?;
+    let mode = match pixels {
+        Pixels::Float(_) => "F",
+        Pixels::Bytes(_, 1) => "L",
+        Pixels::Bytes(_, 2) => "LA",
+        Pixels::Bytes(_, 3) => "RGB",
+        Pixels::Bytes(..) => "RGBA",
+        Pixels::Refused(channels) => {
+            return Err(invalid(format!(
+                "Cannot handle this data type: (1, 1, {channels}), |u1"
+            )))
+        }
+    };
     let failed = |error: String| {
         invalid(format!(
             "Couldn't write to file: {}. Error {error}",
@@ -298,46 +359,121 @@ pub fn save_image(
         ))
     };
     let format = ext.to_lowercase();
-    if ![".tif", ".tiff", ".png", ".bmp", ".jpg", ".jpeg"].contains(&format.as_str()) {
-        return Err(failed(format!("unknown file extension: {ext}")));
+    let refused = match (format.as_str(), mode) {
+        (".tif" | ".tiff" | ".png", _) | (".jpg" | ".jpeg", "L") => None,
+        (".bmp", "LA") => Some("cannot write mode LA as BMP".to_string()),
+        (".bmp", _) => None,
+        // PIL writes it with the chroma at half resolution; `JpegEncoder`
+        // keeps it whole, which is another image by tens of gray levels.
+        (".jpg" | ".jpeg", "RGB") => Some("RGB JPEG is not supported".to_string()),
+        (".jpg" | ".jpeg", _) => Some(format!("cannot write mode {mode} as JPEG")),
+        _ => Some(format!("unknown file extension: {ext}")),
+    };
+    if let Some(error) = refused {
+        return Err(failed(error));
     }
     let mut file = BufWriter::new(File::create(&path).map_err(|e| failed(e.to_string()))?);
-    let written = match (format.as_str(), &bytes) {
-        (".tif" | ".tiff", None) => {
-            let data: Vec<f32> = mat.iter().copied().collect();
+    let written = match (format.as_str(), pixels) {
+        (".tif" | ".tiff", Pixels::Float(data)) => tiff::encoder::TiffEncoder::new(&mut file)
+            .and_then(|mut encoder| encoder.write_image::<Gray32Float>(width, height, data))
+            .map_err(|e| e.to_string()),
+        (".tif" | ".tiff", Pixels::Bytes(bytes, channels)) => {
             tiff::encoder::TiffEncoder::new(&mut file)
-                .and_then(|mut encoder| {
-                    encoder
-                        .write_image::<tiff::encoder::colortype::Gray32Float>(width, height, &data)
+                .and_then(|mut encoder| match channels {
+                    1 => encoder.write_image::<Gray8>(width, height, bytes),
+                    2 => {
+                        let mut image = encoder.new_image::<Gray8>(width, height)?;
+                        // Unassociated, as PIL writes it; PIL reads no
+                        // other gray alpha.
+                        image.extra_samples(&[tiff::tags::ExtraSamples::UnassociatedAlpha])?;
+                        image.write_data(bytes)
+                    }
+                    3 => encoder.write_image::<RGB8>(width, height, bytes),
+                    _ => encoder.write_image::<RGBA8>(width, height, bytes),
                 })
                 .map_err(|e| e.to_string())
         }
-        (".tif" | ".tiff", Some(bytes)) => tiff::encoder::TiffEncoder::new(&mut file)
-            .and_then(|mut encoder| {
-                encoder.write_image::<tiff::encoder::colortype::Gray8>(width, height, bytes)
-            })
-            .map_err(|e| e.to_string()),
-        (".png", Some(bytes)) => {
+        (".png", Pixels::Bytes(bytes, channels)) => {
             let mut encoder = png::Encoder::new(&mut file, width, height);
-            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_color(match channels {
+                1 => png::ColorType::Grayscale,
+                2 => png::ColorType::GrayscaleAlpha,
+                3 => png::ColorType::Rgb,
+                _ => png::ColorType::Rgba,
+            });
             encoder.set_depth(png::BitDepth::Eight);
             encoder
                 .write_header()
                 .and_then(|mut writer| writer.write_image_data(bytes))
                 .map_err(|e| e.to_string())
         }
-        (".bmp", Some(bytes)) => BmpEncoder::new(&mut file)
+        (".bmp", Pixels::Bytes(bytes, 4)) => {
+            write_bmp32(&mut file, bytes, width, height).map_err(|e| e.to_string())
+        }
+        (".bmp", Pixels::Bytes(bytes, channels)) => {
+            let color = if *channels == 1 {
+                ExtendedColorType::L8
+            } else {
+                ExtendedColorType::Rgb8
+            };
+            BmpEncoder::new(&mut file)
+                .encode(bytes, width, height, color)
+                .map_err(|e| e.to_string())
+        }
+        (_, Pixels::Bytes(bytes, _)) => JpegEncoder::new_with_quality(&mut file, 75)
             .encode(bytes, width, height, ExtendedColorType::L8)
             .map_err(|e| e.to_string()),
-        (_, Some(bytes)) => JpegEncoder::new_with_quality(&mut file, 75)
-            .encode(bytes, width, height, ExtendedColorType::L8)
-            .map_err(|e| e.to_string()),
-        (_, None) => unreachable!("only TIFF keeps the floats"),
+        (_, Pixels::Float(_) | Pixels::Refused(_)) => {
+            unreachable!("only TIFF keeps the floats")
+        }
     };
     written
         .and_then(|()| file.flush().map_err(|e| e.to_string()))
         .map_err(failed)?;
     Ok(path)
+}
+
+/// discorpy's `save_image` of a 2-D array: `.tif` / `.tiff` keep the 32-bit
+/// floats; any other format is stretched from min..max to 0..=255. Returns
+/// the path written.
+pub fn save_image(
+    file_path: impl AsRef<Path>,
+    mat: ArrayView2<f32>,
+    overwrite: bool,
+) -> Result<PathBuf> {
+    let path = resolve(&get_path(file_path.as_ref(), false)?)?;
+    let pixels = if keeps_floats(&path) {
+        Pixels::Float(mat.iter().copied().collect())
+    } else {
+        Pixels::Bytes(stretch(mat.iter().copied()), 1)
+    };
+    write(path, overwrite, mat.dim(), &pixels)
+}
+
+/// discorpy's `save_image` of a 3-D array `[row, col, channel]`: `.tif` /
+/// `.tiff` get the float mean over the shortest axis; any other format is
+/// stretched to 0..=255 and holds 2 (gray, alpha), 3 (RGB) or 4 (RGBA)
+/// channels where PIL can write them: no gray-alpha as BMP, and as JPEG
+/// only RGB, which is an error here. A 4-channel BMP reads back without
+/// its alpha. Returns the path written.
+pub fn save_image_color(
+    file_path: impl AsRef<Path>,
+    mat: ArrayView3<f32>,
+    overwrite: bool,
+) -> Result<PathBuf> {
+    let path = resolve(&get_path(file_path.as_ref(), false)?)?;
+    if keeps_floats(&path) {
+        let mean = mean_shortest(mat);
+        let pixels = Pixels::Float(mean.iter().copied().collect());
+        return write(path, overwrite, mean.dim(), &pixels);
+    }
+    let (height, width, channels) = mat.dim();
+    let pixels = if (2..=4).contains(&channels) {
+        Pixels::Bytes(stretch(mat.iter().copied()), channels)
+    } else {
+        Pixels::Refused(channels)
+    };
+    write(path, overwrite, (height, width), &pixels)
 }
 
 /// `numpy.min` step: a NaN stays.

@@ -1,6 +1,6 @@
 //! discorpy's `tests/test_loadersaver.py`, test for test, without the tests
 //! of the plot and pickle functions, which have no counterpart here. Files
-//! that take h5py or a colour `save_image` to write come from
+//! that take h5py to write come from
 //! `tools/gen_fixtures_upstream.py`; the rest are written under the target
 //! folder, one folder per test where discorpy shares `./tmp/data`.
 #![cfg(feature = "io")]
@@ -56,9 +56,9 @@ fn test_load_image() {
     let mat = losa::load_image(&file_path).unwrap();
     assert!(mat.dim() == (64, 64));
 
-    // discorpy saves `np.ones((64, 64, 3), dtype=np.uint8)` here, which
-    // `save_image` cannot take; the file is the one discorpy wrote.
-    let mat = losa::load_image(fixtures::path("losa_rgb.png")).unwrap();
+    let file_path = dir.join("img.png");
+    losa::save_image_color(&file_path, Array3::ones((64, 64, 3)).view(), true).unwrap();
+    let mat = losa::load_image(&file_path).unwrap();
     assert!(mat.dim() == (64, 64));
 
     assert!(losa::load_image(dir.join("img1.png")).is_err());
@@ -179,14 +179,18 @@ fn test_load_hdf_object() {
 fn test_save_image() {
     let dir = tmp_data("test_save_image");
     let mat1 = image();
+    // `np.float32(np.random.rand(64, 64, 3))`.
+    let mat2 = Array3::from_shape_fn((64, 64, 3), |(i, j, k)| mat1[[(i + 5 * k) % 64, j]]);
     let file_path = dir.join("tmp/img.tif");
     losa::save_image(&file_path, mat1.view(), true).unwrap();
     assert!(file_path.is_file());
 
-    // discorpy then saves a (64, 64, 3) image as this tif and as the png;
-    // `save_image` takes one channel, so the png gets `mat1`.
+    let file_path = dir.join("tmp/img.tif");
+    losa::save_image_color(&file_path, mat2.view(), true).unwrap();
+    assert!(file_path.is_file());
+
     let file_path = dir.join("tmp/img.png");
-    losa::save_image(&file_path, mat1.view(), true).unwrap();
+    losa::save_image_color(&file_path, mat2.view(), true).unwrap();
     assert!(file_path.is_file());
 
     let path = losa::save_image(&file_path, mat1.view(), false).unwrap();
