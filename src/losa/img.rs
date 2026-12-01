@@ -82,41 +82,238 @@ fn read_png(file: BufReader<File>) -> Result<Raw> {
     })
 }
 
-/// Gray or colour samples of 8 bits or more, integer or float.
-fn read_tiff(file: BufReader<File>) -> Result<Raw> {
-    let mut decoder = tiff::decoder::Decoder::new(file)
+/// Where the first directory holds its PhotometricInterpretation (a SHORT
+/// in the entry itself) and the value, of a classic or a BigTIFF file.
+fn tiff_photometric(bytes: &[u8]) -> Option<(usize, u16)> {
+    let big_endian = bytes.starts_with(b"MM");
+    let uint = |at: usize, len: usize| {
+        let field = bytes.get(at..at.checked_add(len)?)?;
+        Some(if big_endian {
+            field.iter().fold(0u64, |v, &b| v << 8 | u64::from(b))
+        } else {
+            field.iter().rev().fold(0u64, |v, &b| v << 8 | u64::from(b))
+        })
+    };
+    let (first, count_len, entry_len, value_at) = if uint(2, 2)? == 43 {
+        (uint(8, 8)?, 8, 20, 12)
+    } else {
+        (uint(4, 4)?, 2, 12, 8)
+    };
+    let mut entry = usize::try_from(first).ok()?.checked_add(count_len)?;
+    for _ in 0..uint(entry - count_len, count_len)? {
+        if uint(entry, 2)? == 262 {
+            let value = uint(entry + value_at, 2)?;
+            return (uint(entry + 2, 2)? == 3).then_some((entry + value_at, value as u16));
+        }
+        entry = entry.checked_add(entry_len)?;
+    }
+    None
+}
+
+/// The tags PIL's `TiffImagePlugin.OPEN_INFO` is keyed on.
+struct TiffKey {
+    big_endian: bool,
+    photometric: u16,
+    /// SampleFormat, when all samples share one.
+    format: u16,
+    fill_order: u16,
+    /// BitsPerSample, when all samples share one.
+    depth: u16,
+    samples: usize,
+    extra: Vec<u16>,
+}
+
+/// What an `OPEN_INFO` entry makes of the samples of a pixel.
+struct TiffMode {
+    /// The leading samples PIL keeps.
+    channels: usize,
+    /// WhiteIsZero below 16 bits.
+    invert: bool,
+    /// Colour stored multiplied by its alpha.
+    premultiplied: bool,
+}
+
+/// `OPEN_INFO`; PIL opens no TIFF that is not in it. Not here: 12-bit gray
+/// and YCbCr.
+fn tiff_mode(key: &TiffKey) -> Option<TiffMode> {
+    let mode = |channels, invert, premultiplied| {
+        Some(TiffMode {
+            channels,
+            invert,
+            premultiplied,
+        })
+    };
+    let little_endian = !key.big_endian;
+    match (
+        key.photometric,
+        key.format,
+        key.fill_order,
+        key.depth,
+        key.samples,
+        key.extra.as_slice(),
+    ) {
+        (0 | 1, 1, 1 | 2, 1 | 2 | 4, 1, []) | (0, 1, 1, 8, 1, []) => {
+            mode(1, key.photometric == 0, false)
+        }
+        (1, 1, 1 | 2, 8, 1, []) | (1, 2, 1, 8, 1, []) => mode(1, false, false),
+        (0, 1, 1, 16, 1, []) | (1, 1, 2, 16, 1, []) | (1, 1, 1, 32, 1, []) if little_endian => {
+            mode(1, false, false)
+        }
+        (1, 1 | 2, 1, 16, 1, []) | (1, 2, 1, 32, 1, []) | (0 | 1, 3, 1, 32, 1, []) => {
+            mode(1, false, false)
+        }
+        (1, 1, 1, 8, 2, [2]) => mode(2, false, false),
+        (2, 1, 1 | 2, 8, 3, []) | (2, 1, 1, 16, 3, []) => mode(3, false, false),
+        (2, 1, 1, 8, 4, [0])
+        | (2, 1, 1, 8, 5, [0, 0])
+        | (2, 1, 1, 8, 6, [0, 0, 0])
+        | (2, 1, 1, 16, 4, [0]) => mode(3, false, false),
+        (2, 1, 1, 8, 4, [] | [2] | [999])
+        | (2, 1, 1, 8, 5, [2, 0])
+        | (2, 1, 1, 8, 6, [2, 0, 0])
+        | (2, 1, 1, 16, 4, [] | [2]) => mode(4, false, false),
+        (2, 1, 1, 8, 4, [1])
+        | (2, 1, 1, 8, 5, [1, 0])
+        | (2, 1, 1, 8, 6, [1, 0, 0])
+        | (2, 1, 1, 16, 4, [1]) => mode(4, false, true),
+        (3, 1, 1, 1 | 2 | 4, 1, []) | (3, 1, 1 | 2, 8, 1, []) => mode(1, false, false),
+        (3, 1, 1, 8, 2, [0]) if little_endian => mode(1, false, false),
+        (3, 1, 1, 8, 2, [2]) => mode(2, false, false),
+        (5, 1, 1, 8, 4, [])
+        | (5, 1, 1, 8, 5, [0])
+        | (5, 1, 1, 8, 6, [0, 0])
+        | (5, 1, 1, 16, 4, []) => mode(4, false, false),
+        (6, 1, 1, 8, 1, []) => mode(1, false, false),
+        (8, 1, 1, 8, 3, []) => mode(3, false, false),
+        _ => None,
+    }
+}
+
+/// The numbers PIL gives: palette indices, gray below 8 bits widened to
+/// 0..=255 (1 bit stays 0 or 1), 16-bit colour cut to its high byte,
+/// unsigned 32-bit read as signed, premultiplied colour divided by its
+/// alpha, extra samples dropped.
+fn read_tiff(mut file: BufReader<File>) -> Result<Raw> {
+    use tiff::tags::Tag;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(invalid)?;
+    let big_endian = bytes.starts_with(b"MM");
+    let (at, photometric) = tiff_photometric(&bytes)
+        .ok_or_else(|| invalid("TIFF without a PhotometricInterpretation"))?;
+    // The decoder is handed BlackIsZero whatever the file says, so that it
+    // returns the samples as stored: it cannot read a palette image and
+    // inverts WhiteIsZero where PIL does not.
+    bytes[at..at + 2].copy_from_slice(if big_endian { &[0, 1] } else { &[1, 0] });
+    let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(bytes))
         .map_err(invalid)?
         .with_limits(tiff::decoder::Limits::unlimited());
     let (width, height) = decoder.dimensions().map_err(invalid)?;
-    let color = decoder.colortype().map_err(invalid)?;
-    let channels = match color {
-        tiff::ColorType::Gray(_) | tiff::ColorType::Palette(_) => 1,
-        tiff::ColorType::GrayA(_) => 2,
-        tiff::ColorType::RGB(_) => 3,
-        tiff::ColorType::RGBA(_) => 4,
-        other => return Err(invalid(format!("unsupported TIFF colour type {other:?}"))),
+    let (width, height) = (width as usize, height as usize);
+    let mut tag = |tag: Tag, default: &[u16]| {
+        decoder
+            .find_tag_unsigned_vec::<u16>(tag)
+            .map(|found| found.unwrap_or_else(|| default.to_vec()))
+            .map_err(invalid)
     };
-    if color.bit_depth() < 8 {
-        return Err(invalid(format!("unsupported TIFF colour type {color:?}")));
+    let samples = usize::from(tag(Tag::SamplesPerPixel, &[1])?[0]);
+    let mut bits = tag(Tag::BitsPerSample, &[1])?;
+    if bits.len() == 1 {
+        bits.resize(samples, bits[0]);
     }
-    let data: Vec<f32> = match decoder.read_image().map_err(invalid)? {
-        DecodingResult::U8(v) => from_u8(&v),
-        DecodingResult::U16(v) => v.iter().map(|&x| f32::from(x)).collect(),
-        DecodingResult::U32(v) => v.iter().map(|&x| x as f32).collect(),
-        DecodingResult::U64(v) => v.iter().map(|&x| x as f32).collect(),
-        DecodingResult::I8(v) => v.iter().map(|&x| f32::from(x)).collect(),
-        DecodingResult::I16(v) => v.iter().map(|&x| f32::from(x)).collect(),
-        DecodingResult::I32(v) => v.iter().map(|&x| x as f32).collect(),
-        DecodingResult::I64(v) => v.iter().map(|&x| x as f32).collect(),
-        DecodingResult::F32(v) => v,
-        DecodingResult::F64(v) => v.iter().map(|&x| x as f32).collect(),
-        _ => return Err(invalid("unsupported TIFF sample type")),
+    bits.truncate(samples);
+    let formats = tag(Tag::SampleFormat, &[1])?;
+    let key = TiffKey {
+        big_endian,
+        photometric,
+        format: formats[0],
+        fill_order: tag(Tag::FillOrder, &[1])?[0],
+        depth: bits[0],
+        samples,
+        extra: tag(Tag::ExtraSamples, &[])?,
     };
+    let compressed = tag(Tag::Compression, &[1])?[0] != 1;
+    let planar = tag(Tag::PlanarConfiguration, &[1])?[0] != 1 && samples > 1;
+    let uniform = bits.len() == samples
+        && bits.iter().all(|&b| b == key.depth)
+        && (formats.len() == 1 || formats.iter().all(|&f| f == 1));
+    let unknown = || invalid("unknown pixel mode");
+    let mode = tiff_mode(&key).filter(|_| uniform).ok_or_else(unknown)?;
+    let reversed = key.fill_order == 2;
+    let turned = tag(Tag::Orientation, &[1])?[0] != 1;
+    if planar || turned || (reversed && compressed) {
+        return Err(invalid(
+            "unsupported TIFF: separate planes, an Orientation other than 1, \
+             or FillOrder 2 under compression",
+        ));
+    }
+    // FillOrder 2 stores every byte with its bits reversed.
+    let byte = |v: u8| if reversed { v.reverse_bits() } else { v };
+    let narrow: Vec<u8> = match decoder.read_image().map_err(invalid)? {
+        DecodingResult::U8(v) if key.depth < 8 => {
+            let depth = usize::from(key.depth);
+            let top = (1u8 << depth) - 1;
+            let scale = if photometric == 3 { 1 } else { 255 / top };
+            let scale = if depth == 1 { 1 } else { scale };
+            let stride = (width * depth).div_ceil(8);
+            let mut out = Vec::with_capacity(height * width);
+            for row in v.chunks_exact(stride).take(height) {
+                out.extend((0..width).map(|x| {
+                    let bit = x * depth;
+                    let value = byte(row[bit / 8]) >> (8 - depth - bit % 8) & top;
+                    scale * if mode.invert { top - value } else { value }
+                }));
+            }
+            out
+        }
+        DecodingResult::U8(v) => v
+            .iter()
+            .map(|&x| if mode.invert { !byte(x) } else { byte(x) })
+            .collect(),
+        // PIL reads the bytes as unsigned.
+        DecodingResult::I8(v) => v.iter().map(|&x| x as u8).collect(),
+        DecodingResult::U16(v) if samples > 1 => v.iter().map(|&x| (x >> 8) as u8).collect(),
+        wide => {
+            let data: Vec<f32> = match wide {
+                DecodingResult::U16(v) if reversed => v
+                    .iter()
+                    .map(|&x| f32::from(x.reverse_bits().swap_bytes()))
+                    .collect(),
+                DecodingResult::U16(v) => v.iter().map(|&x| f32::from(x)).collect(),
+                DecodingResult::I16(v) => v.iter().map(|&x| f32::from(x)).collect(),
+                DecodingResult::U32(v) => v.iter().map(|&x| x as i32 as f32).collect(),
+                DecodingResult::I32(v) => v.iter().map(|&x| x as f32).collect(),
+                DecodingResult::F32(v) => v,
+                _ => return Err(unknown()),
+            };
+            return Ok(Raw {
+                data,
+                height,
+                width,
+                channels: 1,
+            });
+        }
+    };
+    if narrow.len() != height * width * samples {
+        return Err(invalid("TIFF decoded to an unexpected size"));
+    }
+    let mut data = Vec::with_capacity(height * width * mode.channels);
+    for pixel in narrow.chunks_exact(samples) {
+        let alpha = u32::from(pixel[mode.channels - 1]);
+        data.extend(pixel[..mode.channels].iter().enumerate().map(|(k, &v)| {
+            if !mode.premultiplied || k == 3 || alpha == 255 {
+                f32::from(v)
+            } else {
+                // Nothing is left of a colour whose alpha is 0.
+                let whole = (u32::from(v) * 255).checked_div(alpha);
+                whole.map_or(0, |q| q.min(255)) as f32
+            }
+        }));
+    }
     Ok(Raw {
         data,
-        height: height as usize,
-        width: width as usize,
-        channels,
+        height,
+        width,
+        channels: mode.channels,
     })
 }
 

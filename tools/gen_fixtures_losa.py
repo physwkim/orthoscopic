@@ -56,7 +56,150 @@ def write_png(path, arr, color_type, depth):
                      + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
 
 
+def write_tiff(path, arr, bits, photometric, extra=(), fill=1, order="<",
+               fmt=1, more=()):
+    """An uncompressed one-strip TIFF with the tags PIL does not write."""
+    if arr.ndim == 2:
+        arr = arr[:, :, None]
+    height, width, samples = arr.shape
+    if bits < 8:
+        data = b""
+        for line in arr.reshape(height, width * samples):
+            packed = np.packbits(
+                np.unpackbits(line.astype(np.uint8)[:, None], axis=1)[:, 8 - bits:].ravel())
+            if fill == 2:
+                packed = np.packbits(np.unpackbits(packed).reshape(-1, 8)[:, ::-1].ravel())
+            data += packed.tobytes()
+    else:
+        data = arr.astype(f"{order}u{bits // 8}").tobytes()
+        if fill == 2:
+            data = np.packbits(np.unpackbits(
+                np.frombuffer(data, dtype=np.uint8)).reshape(-1, 8)[:, ::-1].ravel()).tobytes()
+    tags = [(256, [width]), (257, [height]), (258, [bits] * samples), (259, [1]),
+            (262, [photometric]), (266, [fill]), (273, [0]), (277, [samples]),
+            (278, [height]), (279, [len(data)]), (339, [fmt] * samples)]
+    if extra:
+        tags.append((338, list(extra)))
+    if photometric == 3:
+        tags.append((320, [257 * (37 * i % 256) for i in range(3 << bits)]))
+    tags = sorted(tags + list(more))
+    blob_at = 8 + 2 + 12 * len(tags) + 4
+    blob = b""
+    for at, (tag, values) in enumerate(tags):
+        if tag in (273, 279):
+            continue
+        raw = struct.pack(f"{order}{len(values)}H", *values)
+        if len(raw) > 4:
+            tags[at] = (tag, values, struct.pack(f"{order}I", blob_at + len(blob)))
+            blob += raw
+        else:
+            tags[at] = (tag, values, raw.ljust(4, b"\0"))
+    entries = b""
+    for tag, values, *raw in tags:
+        if tag in (273, 279):
+            value = blob_at + len(blob) if tag == 273 else len(data)
+            entries += struct.pack(f"{order}HHII", tag, 4, 1, value)
+        else:
+            entries += struct.pack(f"{order}HHI", tag, 3, len(values)) + raw[0]
+    magic = b"II*\0" if order == "<" else b"MM\0*"
+    path.write_bytes(magic + struct.pack(f"{order}IH", 8, len(tags)) + entries
+                     + b"\0\0\0\0" + blob + data)
+
+
+def tiffs():
+    """What PIL makes of the TIFF kinds in its `OPEN_INFO`; `.tiff` is what
+    it does not open, or opens turned."""
+    rng = np.random.default_rng(14)
+    h, w = 12, 16
+    g8 = rng.integers(0, 256, (h, w), dtype=np.uint8)
+    g16 = rng.integers(0, 65536, (h, w), dtype=np.uint16)
+    u32 = rng.integers(0, 2 ** 32, (h, w), dtype=np.uint32)
+    x6 = rng.integers(0, 256, (h, w, 6), dtype=np.uint8)
+    c16 = rng.integers(0, 65536, (h, w, 4), dtype=np.uint16)
+    # Alpha of nothing, of everything, and below the colour it multiplies.
+    x6[0, :, 3] = 0
+    x6[1, :, 3] = 255
+    c16[0, :, 3] &= 0x00ff
+    c16[1, :, 3] |= 0xff00
+
+    Image.fromarray(g8 > 127).save(OUT / "t_bit.tif")
+    Image.fromarray(g8 > 127).save(OUT / "t_bit_g4.tif", compression="group4")
+    pal = Image.frombytes("P", (w, h), (g8 % 7).tobytes())
+    pal.putpalette(list(rng.integers(0, 256, 21, dtype=np.uint8)))
+    pal.save(OUT / "t_pal.tif")
+    pal.save(OUT / "t_pal_lzw.tif", compression="tiff_lzw")
+    Image.merge("PA", [pal, Image.fromarray(g8)]).save(OUT / "t_pa.tif")
+    Image.merge("LA", [Image.fromarray(x6[:, :, k]) for k in range(2)]).save(OUT / "t_la.tif")
+    Image.fromarray(x6[:, :, :4]).save(OUT / "t_rgba.tif")
+    cmyk = Image.frombytes("CMYK", (w, h), x6[:, :, :4].tobytes())
+    cmyk.save(OUT / "t_cmyk.tif")
+    cmyk.save(OUT / "t_cmyk_lzw.tif", compression="tiff_lzw")
+    Image.fromarray(g8).save(OUT / "t_strips.tif", tiffinfo={278: 5})
+
+    def hand(name, *args, **kwargs):
+        write_tiff(OUT / f"t_{name}", *args, **kwargs)
+
+    hand("bit_w0.tif", g8 % 2, 1, 0)
+    hand("bit_rev.tif", g8 % 2, 1, 1, fill=2, order=">")
+    hand("g2.tif", g8 % 4, 2, 1, order=">")
+    hand("g2_w0_rev.tif", g8 % 4, 2, 0, fill=2)
+    hand("g4_w0.tif", g8 % 16, 4, 0)
+    hand("g4_rev.tif", g8 % 16, 4, 1, fill=2)
+    hand("p1.tif", g8 % 2, 1, 3)
+    hand("p4.tif", g8 % 16, 4, 3, order=">")
+    hand("p8_rev.tif", g8, 8, 3, fill=2)
+    hand("g8_w0.tif", g8, 8, 0)
+    hand("g8_rev.tif", g8, 8, 1, fill=2)
+    hand("g8_signed.tif", g8, 8, 1, fmt=2)
+    hand("g16_w0.tif", g16, 16, 0)
+    hand("g16_rev.tif", g16, 16, 1, fill=2)
+    hand("g16_signed.tif", g16, 16, 1, fmt=2, order=">")
+    hand("u32.tif", u32, 32, 1)
+    hand("rgb_rev.tif", x6[:, :, :3], 8, 2, fill=2)
+    hand("rgbx.tif", x6[:, :, :4], 8, 2, extra=(0,))
+    hand("rgba_pre.tif", x6[:, :, :4], 8, 2, extra=(1,), order=">")
+    hand("rgb6.tif", x6, 8, 2, extra=(0, 0, 0))
+    hand("rgb6_pre.tif", x6, 8, 2, extra=(1, 0, 0))
+    hand("rgb5_alpha.tif", x6[:, :, :5], 8, 2, extra=(2, 0))
+    hand("rgb16.tif", c16[:, :, :3], 16, 2, order=">")
+    hand("rgba16.tif", c16, 16, 2, extra=(2,))
+    hand("rgba16_pre.tif", c16, 16, 2, extra=(1,))
+    hand("cmyk6.tif", x6, 8, 5, extra=(0, 0))
+    hand("cmyk16.tif", c16, 16, 5, order=">")
+    hand("y8.tif", g8, 8, 6)
+    hand("lab.tif", x6[:, :, :3], 8, 8)
+
+    # What PIL knows no mode for.
+    hand("la_bare.tiff", x6[:, :, :2], 8, 1)
+    hand("la_rev.tiff", x6[:, :, :2], 8, 1, extra=(2,), fill=2)
+    hand("g8_w0_rev.tiff", g8, 8, 0, fill=2)
+    hand("p4_rev.tiff", g8 % 16, 4, 3, fill=2)
+    hand("g16_w0.tiff", g16, 16, 0, order=">")
+    hand("g16_rev.tiff", g16, 16, 1, fill=2, order=">")
+    hand("u32.tiff", u32, 32, 1, order=">")
+    hand("u32_w0.tiff", u32, 32, 0)
+    hand("rgb_signed.tiff", x6[:, :, :3], 8, 2, fmt=2)
+    hand("rgb5.tiff", x6[:, :, :5], 8, 2, extra=(0, 2))
+    hand("cmyk_alpha.tiff", x6[:, :, :5], 8, 5, extra=(2,))
+    hand("ycc.tiff", x6[:, :, :3], 8, 6)
+    hand("planes.tiff", x6[:, :, :3].transpose(2, 0, 1), 8, 2, more=[(284, [2])])
+    refused = sorted(path.name for path in OUT.glob("t_*.tiff"))
+    for name in refused:
+        try:
+            with Image.open(OUT / name) as image:
+                np.array(image)
+        except Exception:
+            continue
+        raise AssertionError(f"PIL reads {name}")
+    # Not the stored rows, which is all that is read here.
+    hand("turned.tiff", g8, 8, 1, more=[(274, [3])])
+    assert not np.array_equal(losa.load_image(OUT / "t_turned.tiff"), g8)
+    refused.append("t_turned.tiff")
+    (OUT / "tiff_refused.json").write_text(json.dumps(refused))
+
+
 def images():
+    tiffs()
     rng = np.random.default_rng(11)
     h, w = 12, 16
     g8 = rng.integers(0, 256, (h, w), dtype=np.uint8)

@@ -72,7 +72,19 @@ fn load_image_png_tiff_bmp_identical() {
         }
         count += 1;
     }
-    assert_eq!(count, 24);
+    assert_eq!(count, 63);
+}
+
+/// The TIFF kinds PIL has no mode for, separate planes, and the one it
+/// turns by its Orientation.
+#[test]
+fn load_image_tiff_refused() {
+    let text = std::fs::read_to_string(fixture("tiff_refused.json")).unwrap();
+    let names: Vec<String> = serde_json::from_str(&text).unwrap();
+    assert_eq!(names.len(), 14);
+    for name in names {
+        assert!(losa::load_image_color(fixture(&name)).is_err(), "{name}");
+    }
 }
 
 /// The JPEG decoder is not PIL's libjpeg: the limits are the differences
@@ -175,10 +187,7 @@ fn save_image_color_png_bmp_identical_pixels() {
         let want: Array3<f32> = npy(&format!("saved_{mode}_png"));
         let name = format!("rust_{mode}.TIF");
         let path = losa::save_image_color(written(&name), mat, true).unwrap();
-        // `gen_fixtures_losa.py --check` reads the gray-alpha one.
-        if mode != "la" {
-            assert_eq!(losa::load_image_color(&path).unwrap(), want, "{name}");
-        }
+        assert_eq!(losa::load_image_color(&path).unwrap(), want, "{name}");
     }
 }
 
