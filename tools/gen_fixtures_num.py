@@ -9,6 +9,10 @@ from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
+from scipy import optimize
+
+import discorpy.post.postprocessing as post
+import discorpy.proc.processing as proc
 
 OUT = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "num"
 
@@ -134,12 +138,94 @@ def gen_stats(rng):
     save("stats_median", [np.median(row[:n]) for row, n in zip(data, lens)])
 
 
+def _minimum(fun, x0, args=()):
+    res = optimize.minimize(fun, x0, args=args)
+    return list(res.x) + [res.fun, res.nit, res.status]
+
+
+def _padded(rows):
+    out = np.full((len(rows), max(len(r) for r in rows)), np.nan)
+    for dst, src in zip(out, rows):
+        dst[:len(src)] = src
+    return out
+
+
+def _rosenbrock(x):
+    return 100.0 * (x[1] - x[0] ** 2) ** 2 + (1.0 - x[0]) ** 2
+
+
+def _quadratic3(x):
+    return ((x[0] - 1.0) ** 2 + 10.0 * (x[1] + 2.0) ** 2
+            + 0.1 * (x[2] - 3.0) ** 2 + x[0] * x[1])
+
+
+def _func_diff_products(ru, rd, *fact):
+    """post._func_diff with the powers of ru as explicit products: numpy's
+    array pow is neither libm pow nor repeated multiplication to the last
+    bit, so the original cannot be repeated outside numpy."""
+    ru2 = ru * ru
+    powers = (1.0, ru, ru2, ru2 * ru, ru2 * ru2)
+    total = 0.0
+    for f, p in zip(fact, powers):
+        total = total + f * p
+    return (rd - ru * total) ** 2
+
+
+def gen_minimize(rng):
+    # proc.processing._calc_error: closest point of a parabola to the origin.
+    args, out = [], []
+    for _ in range(80):
+        c = rng.uniform(-1100.0, 1100.0)
+        coefs = (rng.normal(0, 3e-6), rng.normal(0, 0.03), c)
+        args.append(coefs)
+        out.append(_minimum(proc._func_dist, 0.0, coefs))
+    save("minimize_dist_args", args)
+    save("minimize_dist_out", out)
+
+    # proc.processing._optimize_intercept(_perspective): line spacing.
+    for name, fun in (("opt", proc._func_opt), ("opt_pers", proc._func_opt_pers)):
+        args, out = [], []
+        for _ in range(30):
+            num = int(rng.integers(5, 40))
+            pos = int(rng.integers(0, num))
+            dist = rng.uniform(20.0, 120.0)
+            idx = np.arange(num) - pos
+            inter = (dist * idx * (1.0 + 2e-4 * idx * idx)
+                     + rng.normal(0, 0.4, num) + rng.uniform(-0.4, 0.4) * dist)
+            if name == "opt_pers":
+                inter += rng.uniform(300.0, 1200.0)
+            x0 = np.mean(np.abs(np.diff(inter[max(pos - 2, 0):pos + 3])))
+            list_arg = [inter[pos], pos]
+            list_arg.extend(inter)
+            args.append([x0, pos, num] + list(inter))
+            out.append(_minimum(fun, x0, tuple(list_arg)))
+        save(f"minimize_{name}_args", _padded(args))
+        save(f"minimize_{name}_out", out)
+
+    # post.postprocessing.unwarp_line_backward: invert the radial polynomial.
+    args, out, out_products = [], [], []
+    for k in range(80):
+        fact = [1.0, rng.normal(0, 3e-5), rng.normal(0, 3e-8),
+                rng.normal(0, 3e-11), rng.normal(0, 3e-14)]
+        rd = 0.0 if k == 0 else rng.uniform(0.5, 1600.0)
+        args.append([rd] + fact)
+        out.append(_minimum(post._func_diff, rd, tuple([rd] + fact)))
+        out_products.append(_minimum(_func_diff_products, rd, tuple([rd] + fact)))
+    save("minimize_diff_args", args)
+    save("minimize_diff_out", out)
+    save("minimize_diff_products_out", out_products)
+
+    save("minimize_rosenbrock_out", _minimum(_rosenbrock, [-1.2, 1.0]))
+    save("minimize_quadratic3_out", _minimum(_quadratic3, [0.0, 0.0, 0.0]))
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     gen_polyfit(np.random.default_rng(1001))
     gen_lstsq(np.random.default_rng(1002))
     gen_roots(np.random.default_rng(1003))
     gen_stats(np.random.default_rng(1004))
+    gen_minimize(np.random.default_rng(1005))
 
 
 if __name__ == "__main__":
