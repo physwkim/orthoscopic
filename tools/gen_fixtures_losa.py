@@ -261,6 +261,8 @@ def images():
 
     Image.fromarray(smooth).save(OUT / "gray.jpg")
     Image.fromarray(smooth_rgb).save(OUT / "rgb.jpg")
+    smooth_cmyk = np.dstack([smooth_rgb, smooth[::-1, ::-1]])
+    Image.frombytes("CMYK", (w, h), smooth_cmyk.tobytes()).save(OUT / "cmyk.jpg")
 
     names = []
     for path in sorted(OUT.iterdir()):

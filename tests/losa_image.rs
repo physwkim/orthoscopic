@@ -110,6 +110,21 @@ fn load_image_jpeg_difference() {
     assert!(max <= 3.0, "rgb.jpg channels: max |diff| = {max}");
 }
 
+/// CMYK stays four channels, as PIL has it, not the RGB of them.
+#[test]
+fn load_image_jpeg_cmyk_difference() {
+    let raw: Array3<f32> = npy("image_cmyk_jpg_raw");
+    let got = losa::load_image_color(fixture("cmyk.jpg")).unwrap();
+    assert_eq!(got.dim(), (12, 16, 4));
+    let max = (&got - &raw).iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    println!("cmyk.jpg channels: max |diff| = {max}");
+    assert!(max <= 1.0, "cmyk.jpg channels: max |diff| = {max}");
+    let want: Array2<f32> = npy("image_cmyk_jpg_avg");
+    let (max, mean) = difference(&losa::load_image(fixture("cmyk.jpg")).unwrap(), &want);
+    println!("cmyk.jpg: max |diff| = {max}, mean = {mean:.4}");
+    assert!(max <= 1.0, "cmyk.jpg: max |diff| = {max}");
+}
+
 #[test]
 fn save_image_tiff_keeps_floats() {
     let mat: Array2<f32> = npy("save_mat");

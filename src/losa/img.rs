@@ -1,7 +1,7 @@
 //! Images, read to the numbers `numpy.array(PIL.Image.open(..))` holds.
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use image::codecs::bmp::{BmpDecoder, BmpEncoder};
@@ -204,7 +204,7 @@ fn read_tiff(mut file: BufReader<File>) -> Result<Raw> {
     // returns the samples as stored: it cannot read a palette image and
     // inverts WhiteIsZero where PIL does not.
     bytes[at..at + 2].copy_from_slice(if big_endian { &[0, 1] } else { &[1, 0] });
-    let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(bytes))
+    let mut decoder = tiff::decoder::Decoder::new(Cursor::new(bytes))
         .map_err(invalid)?
         .with_limits(tiff::decoder::Limits::unlimited());
     let (width, height) = decoder.dimensions().map_err(invalid)?;
@@ -389,6 +389,91 @@ fn read_packed_bmp(mut file: BufReader<File>, bmp: &PackedBmp) -> Result<Raw> {
     })
 }
 
+/// The frame of a JPEG of four 8-bit components.
+struct JpegFour {
+    width: u32,
+    height: u32,
+    /// Adobe's marker says the colour is stored as YCbCr.
+    ycck: bool,
+}
+
+fn jpeg_four(bytes: &[u8]) -> Option<JpegFour> {
+    let mut at = 2;
+    let mut ycck = false;
+    loop {
+        let marker = *bytes.get(at + 1)?;
+        if bytes[at] != 0xff || marker == 0xda {
+            return None;
+        }
+        if marker == 0xff {
+            at += 1;
+            continue;
+        }
+        let length = usize::from(u16::from_be_bytes([
+            *bytes.get(at + 2)?,
+            *bytes.get(at + 3)?,
+        ]));
+        let body = bytes.get(at + 4..at + 2 + length)?;
+        match marker {
+            0xee if body.starts_with(b"Adobe") => ycck = *body.get(11)? == 2,
+            0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+                let size = |k: usize| Some(u32::from(u16::from_be_bytes([body[k], body[k + 1]])));
+                return (body.len() >= 6 && body[0] == 8 && body[5] == 4).then_some(JpegFour {
+                    height: size(1)?,
+                    width: size(3)?,
+                    ycck,
+                });
+            }
+            _ => {}
+        }
+        at += 2 + length;
+    }
+}
+
+/// `JpegDecoder` turns CMYK into RGB. The TIFF decoder returns the samples
+/// of a JPEG strip as stored, so the file is read as the one strip of a
+/// TIFF; PIL takes the samples as inverted.
+fn read_cmyk_jpeg(bytes: &[u8], frame: &JpegFour) -> Result<Raw> {
+    if frame.ycck {
+        return Err(invalid("YCCK JPEG is not supported"));
+    }
+    const HEAD: u32 = 8 + 2 + 9 * 12 + 4;
+    let length = u32::try_from(bytes.len()).map_err(invalid)?;
+    let mut tiff = Vec::with_capacity(bytes.len() + HEAD as usize + 8);
+    tiff.extend(b"II*\0\x08\0\0\0\x09\0");
+    for (tag, kind, count, value) in [
+        (256u16, 4u16, 1u32, frame.width),
+        (257, 4, 1, frame.height),
+        (258, 3, 4, HEAD),
+        (259, 3, 1, 7),
+        (262, 3, 1, 1),
+        (273, 4, 1, HEAD + 8),
+        (277, 3, 1, 4),
+        (278, 4, 1, frame.height),
+        (279, 4, 1, length),
+    ] {
+        tiff.extend(tag.to_le_bytes());
+        tiff.extend(kind.to_le_bytes());
+        tiff.extend(count.to_le_bytes());
+        tiff.extend(value.to_le_bytes());
+    }
+    tiff.extend([0, 0, 0, 0, 8, 0, 8, 0, 8, 0, 8, 0]);
+    tiff.extend(bytes);
+    let mut decoder = tiff::decoder::Decoder::new(Cursor::new(tiff))
+        .map_err(invalid)?
+        .with_limits(tiff::decoder::Limits::unlimited());
+    let (height, width) = (frame.height as usize, frame.width as usize);
+    match decoder.read_image().map_err(invalid)? {
+        DecodingResult::U8(v) if v.len() == height * width * 4 => Ok(Raw {
+            data: v.iter().map(|&x| f32::from(!x)).collect(),
+            height,
+            width,
+            channels: 4,
+        }),
+        _ => Err(invalid("JPEG decoded to an unexpected size")),
+    }
+}
+
 /// The format is taken from the first bytes, as PIL does, not from the name.
 fn read(file_path: &Path) -> Result<Raw> {
     let path = get_path(file_path, true)?;
@@ -399,7 +484,7 @@ fn read(file_path: &Path) -> Result<Raw> {
         .read_to_end(&mut head)
         .map_err(invalid)?;
     file.seek(SeekFrom::Start(0)).map_err(invalid)?;
-    let file = BufReader::new(file);
+    let mut file = BufReader::new(file);
     match &head[..head.len().min(4)] {
         [0x89, b'P', b'N', b'G'] => read_png(file),
         [b'I', b'I', 42 | 43, 0] | [b'M', b'M', 0, 42 | 43] => read_tiff(file),
@@ -417,7 +502,12 @@ fn read(file_path: &Path) -> Result<Raw> {
             }
         },
         [0xff, 0xd8, ..] => {
-            let mut reader = ImageReader::with_format(file, ImageFormat::Jpeg);
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(invalid)?;
+            if let Some(frame) = jpeg_four(&bytes) {
+                return read_cmyk_jpeg(&bytes, &frame);
+            }
+            let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg);
             reader.no_limits();
             reader.decode().map(from_dynamic).map_err(invalid)
         }
