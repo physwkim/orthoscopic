@@ -111,6 +111,36 @@ def measure():
              np.float64)
 
 
+GREY = {
+    "even": lambda: grey(21, (48, 64)),
+    "odd": lambda: grey(22, (31, 45)),
+    "tiny": lambda: grey(23, (7, 9)),
+}
+
+
+# --- gaussian_filter, gaussian_filter1d, median_filter
+@family
+def filters():
+    rng = np.random.default_rng(31)
+    for name, make in GREY.items():
+        mat = make()
+        save(f"filters_{name}_mat", mat, np.float32)
+        save(f"filters_{name}_gauss3_reflect", ndi.gaussian_filter(mat, 3), np.float32)
+        save(f"filters_{name}_gauss3_nearest",
+             ndi.gaussian_filter(mat, 3, mode="nearest"), np.float32)
+        save(f"filters_{name}_gauss1p5_nearest",
+             ndi.gaussian_filter(mat, 1.5, mode="nearest"), np.float32)
+        save(f"filters_{name}_median51", ndi.median_filter(mat, 51, mode="reflect"), np.float32)
+        save(f"filters_{name}_median5", ndi.median_filter(mat, 5, mode="reflect"), np.float32)
+        save(f"filters_{name}_median2x2", ndi.median_filter(np.abs(mat), (2, 2)), np.float32)
+    for name, size in (("long", 64), ("short", 9)):
+        data = np.cumsum(rng.standard_normal(size)) + 5.0
+        save(f"filters_{name}_line", data, np.float64)
+        save(f"filters_{name}_line_gauss3", ndi.gaussian_filter(data, 3), np.float64)
+        save(f"filters_{name}_line_gauss2", ndi.gaussian_filter1d(data, 2.0), np.float64)
+        save(f"filters_{name}_line_gauss0p7", ndi.gaussian_filter1d(data, 0.7), np.float64)
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     for func in FAMILIES:
