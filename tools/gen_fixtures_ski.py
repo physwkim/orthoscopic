@@ -106,6 +106,78 @@ def radon_transform():
             save(f"radon_full_{name}_{tag}", radon(mat, theta=theta, circle=False), np.float32)
 
 
+def otsu_images():
+    rng = np.random.default_rng(81)
+    dots = grey(82, (48, 64)) + 400.0 * blobs(5, (48, 64), True)
+    ints = np.float32(rng.integers(0, 1024, (37, 51)))
+    ints[ints > 600] += 2000
+    offset = np.float32(1.0e4 + rng.normal(0.0, 0.01, (30, 30)) + 0.05 * blobs(6, (30, 30), True))
+    return {
+        "dots": dots,
+        "denoised": ndi.median_filter(np.abs(dots), (2, 2)),
+        "odd": grey(83, (31, 45)) - 350.0,
+        "ints": ints,
+        "offset": offset,
+        "two_values": np.float32(blobs(7, (20, 33), True) * 3.0 - 1.0),
+        "flat": np.full((9, 7), 12.5, np.float32),
+    }
+
+
+# --- threshold_otsu, clear_border, opening, regionprops axis lengths
+@family
+def segmentation():
+    for name, mat in otsu_images().items():
+        save(f"otsu_{name}_mat", mat, np.float32)
+        save(f"otsu_{name}_512", [threshold_otsu(mat, nbins=512)], np.float32)
+        save(f"otsu_{name}_256", [threshold_otsu(mat, nbins=256)], np.float32)
+
+    cases = {name: make() for name, make in BINARY.items()}
+    # Labels joined only diagonally, neighbours of different value, and
+    # values that are not integers.
+    mixed = np.zeros((9, 12), np.float32)
+    mixed[0, 0], mixed[1, 1], mixed[2, 2] = 1, 1, 1
+    mixed[3, 3], mixed[4, 4] = 2, 2
+    mixed[6, 6:9], mixed[5, 9], mixed[4, 10], mixed[3, 11] = 1, 1, 1, 1
+    mixed[7, 2], mixed[8, 2] = 0.5, 0.5
+    mixed[1, 6], mixed[1, 7], mixed[0, 8] = 1.7, 1.2, 0.4
+    mixed[6, 1], mixed[6, 0] = 3.0, -1.0
+    mixed[4, 7] = 5.0
+    cases["mixed"] = mixed
+    cases["single_row"] = np.float32([[0, 1, 1, 0, 1]])
+    for name, mat in cases.items():
+        save(f"border_{name}_mat", mat, np.float32)
+        save(f"border_{name}_cleared", clear_border(mat), np.float32)
+
+    cases = {name: make() for name, make in BINARY.items()}
+    cases["grey"] = grey(84, (27, 38))
+    cases["single_row"] = np.float32([[0, 1, 1, 0, 1, 1, 1]])
+    for name, mat in cases.items():
+        save(f"opening_{name}_mat", mat, np.float32)
+        save(f"opening_{name}_opened", morph.opening(mat, morph.disk(1)), np.float32)
+
+    y, x = np.ogrid[:25, :32]
+    u, v = (x - 15.3) * 0.8 + (y - 11.2) * 0.6, -(x - 15.3) * 0.6 + (y - 11.2) * 0.8
+    two_labels = np.zeros((25, 32), np.int16)
+    two_labels[3:9, 4:20] = 2
+    two_labels[14:23, 10:13] = 1
+    two_labels[20, 25:30] = 1  # same label, not connected
+    shapes = {
+        "disk": np.int16((x - 16) ** 2 + (y - 12) ** 2 <= 81),
+        "ellipse": np.int16((u / 11.0) ** 2 + (v / 4.0) ** 2 <= 1),
+        "pixel": np.int16((x == 7) & (y == 20)),
+        "row_line": np.int16((y == 5) & (x > 2) & (x < 30)),
+        "diagonal": np.int16(x == y + 3),
+        "square2": np.int16((x >= 10) & (x < 12) & (y >= 4) & (y < 6)),
+        "blobs": np.int16(blobs(8, (25, 32), True)),
+        "two_labels": two_labels,
+    }
+    for name, mat in shapes.items():
+        region = meas.regionprops(mat)[0]
+        save(f"axes_{name}_mat", mat, np.float32)
+        save(f"axes_{name}_lengths", [region.axis_major_length, region.axis_minor_length],
+             np.float64)
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     for func in FAMILIES:

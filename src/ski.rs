@@ -89,3 +89,190 @@ pub fn radon(image: ArrayView2<f32>, theta_deg: &[f64], circle: bool) -> Result<
     }
     Ok(out)
 }
+
+/// `skimage.filters.threshold_otsu(image, nbins=nbins)` for a `float32`
+/// image. The result is the centre of a histogram bin; which bin wins is
+/// decided in `float32` arithmetic in skimage, and the same operations are
+/// done in the same order here. An image of one value returns that value.
+pub fn threshold_otsu(image: ArrayView2<f32>, nbins: usize) -> Result<f32> {
+    let Some(&first) = image.iter().next() else {
+        return Err(Error::InvalidParam("threshold of an empty image".into()));
+    };
+    if image.iter().all(|&v| v == first) {
+        return Ok(first);
+    }
+    if nbins < 2 {
+        return Err(Error::InvalidParam(format!(
+            "threshold_otsu needs at least 2 bins, got {nbins}"
+        )));
+    }
+    if image.iter().any(|v| !v.is_finite()) {
+        return Err(Error::Numerical(
+            "threshold_otsu: image has non-finite values".into(),
+        ));
+    }
+    let min = image.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = image.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+
+    // numpy.histogram: edges from a float64 linspace rounded to float32,
+    // bin guess in float32, then corrected against the rounded edges.
+    let step = (f64::from(max) - f64::from(min)) / nbins as f64;
+    let mut edges: Vec<f32> = (0..nbins)
+        .map(|i| (i as f64 * step + f64::from(min)) as f32)
+        .collect();
+    edges.push(max);
+    let denom = max - min;
+    let mut hist = vec![0u64; nbins];
+    for &a in image {
+        let mut bin = (((a - min) / denom) * nbins as f32) as usize;
+        if bin == nbins {
+            bin -= 1;
+        }
+        if a < edges[bin] {
+            bin -= 1;
+        }
+        if a >= edges[bin + 1] && bin != nbins - 1 {
+            bin += 1;
+        }
+        hist[bin] += 1;
+    }
+
+    let counts: Vec<f32> = hist.iter().map(|&n| n as f32).collect();
+    let centers: Vec<f32> = edges.windows(2).map(|e| (e[0] + e[1]) / 2.0).collect();
+    let cumsum = |values: &mut dyn Iterator<Item = f32>| -> Vec<f32> {
+        values
+            .scan(0.0f32, |acc, v| {
+                *acc += v;
+                Some(*acc)
+            })
+            .collect()
+    };
+    let moments = || counts.iter().zip(&centers).map(|(&n, &c)| n * c);
+    let weight1 = cumsum(&mut counts.iter().copied());
+    let sum1 = cumsum(&mut moments());
+    // Cumulated from the last bin; entry `k` belongs to bin `nbins - 1 - k`.
+    let weight2 = cumsum(&mut counts.iter().rev().copied());
+    let sum2 = cumsum(&mut moments().rev());
+
+    let mut best = (0, f32::NEG_INFINITY);
+    for i in 0..nbins - 1 {
+        let k = nbins - 2 - i;
+        let diff = sum1[i] / weight1[i] - sum2[k] / weight2[k];
+        let variance = weight1[i] * weight2[k] * (diff * diff);
+        // An empty first bin (edges that coincide in f32) gives 0/0, and
+        // numpy's argmax returns the first NaN.
+        if variance.is_nan() {
+            best.0 = i;
+            break;
+        }
+        if variance > best.1 {
+            best = (i, variance);
+        }
+    }
+    Ok(centers[best.0])
+}
+
+/// The integer label skimage sees in a float image (C truncation).
+fn label_of(v: f32) -> i64 {
+    v as i64
+}
+
+/// `skimage.segmentation.clear_border(mat)`: zeroes every 8-connected
+/// component of equal label that touches the image border. As skimage labels
+/// the image after truncating it to integers, a pixel in `(-1, 1)` counts as
+/// background and comes back as 0 as well.
+pub fn clear_border(mat: ArrayView2<f32>) -> Array2<f32> {
+    let (h, w) = mat.dim();
+    let mut out = mat.mapv(|v| if label_of(v) == 0 { 0.0 } else { v });
+    let mut stack = Vec::new();
+    for r in 0..h {
+        for c in 0..w {
+            let on_border = r == 0 || c == 0 || r == h - 1 || c == w - 1;
+            if !on_border || out[[r, c]] == 0.0 {
+                continue;
+            }
+            let label = label_of(mat[[r, c]]);
+            out[[r, c]] = 0.0;
+            stack.push((r, c));
+            while let Some((y, x)) = stack.pop() {
+                for ny in y.saturating_sub(1)..(y + 2).min(h) {
+                    for nx in x.saturating_sub(1)..(x + 2).min(w) {
+                        if out[[ny, nx]] != 0.0 && label_of(mat[[ny, nx]]) == label {
+                            out[[ny, nx]] = 0.0;
+                            stack.push((ny, nx));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Grey erosion (`pick = f32::min`) or dilation (`f32::max`) with
+/// `skimage.morphology.disk(1)`, the 4-neighbour cross. Reflecting the
+/// border, as skimage does, only repeats the centre pixel, so neighbours
+/// outside the image are skipped.
+fn cross_filter(mat: ArrayView2<f32>, pick: fn(f32, f32) -> f32) -> Array2<f32> {
+    let (h, w) = mat.dim();
+    Array2::from_shape_fn((h, w), |(r, c)| {
+        let mut v = mat[[r, c]];
+        if r > 0 {
+            v = pick(v, mat[[r - 1, c]]);
+        }
+        if r + 1 < h {
+            v = pick(v, mat[[r + 1, c]]);
+        }
+        if c > 0 {
+            v = pick(v, mat[[r, c - 1]]);
+        }
+        if c + 1 < w {
+            v = pick(v, mat[[r, c + 1]]);
+        }
+        v
+    })
+}
+
+/// `skimage.morphology.opening(mat, skimage.morphology.disk(1))`.
+pub fn opening_disk1(mat: ArrayView2<f32>) -> Array2<f32> {
+    let eroded = cross_filter(mat, f32::min);
+    cross_filter(eroded.view(), f32::max)
+}
+
+/// `(axis_major_length, axis_minor_length)` of
+/// `skimage.measure.regionprops(mat)[0]`: the region is every pixel carrying
+/// the smallest positive label, connected or not. An image without a
+/// positive label is an error (skimage raises `IndexError`).
+pub fn axis_lengths(mat: ArrayView2<f32>) -> Result<(f64, f64)> {
+    let Some(label) = mat.iter().map(|&v| label_of(v)).filter(|&l| l > 0).min() else {
+        return Err(Error::InvalidParam(
+            "axis_lengths: image has no labelled region".into(),
+        ));
+    };
+    let region = || {
+        mat.indexed_iter()
+            .filter(move |&(_, &v)| label_of(v) == label)
+            .map(|((r, c), _)| (r as f64, c as f64))
+    };
+    let (mut area, mut sum_r, mut sum_c) = (0.0, 0.0, 0.0);
+    for (r, c) in region() {
+        area += 1.0;
+        sum_r += r;
+        sum_c += c;
+    }
+    let (mean_r, mean_c) = (sum_r / area, sum_c / area);
+    let (mut mu20, mut mu02, mut mu11) = (0.0, 0.0, 0.0);
+    for (r, c) in region() {
+        let (dr, dc) = (r - mean_r, c - mean_c);
+        mu20 += dr * dr;
+        mu02 += dc * dc;
+        mu11 += dr * dc;
+    }
+    // Eigenvalues of the inertia tensor [[mu02, -mu11], [-mu11, mu20]] / area.
+    let (a, d, b) = (mu02 / area, mu20 / area, mu11 / area);
+    let mean = (a + d) / 2.0;
+    let spread = ((a - d) / 2.0).hypot(b);
+    let major = 4.0 * (mean + spread).max(0.0).sqrt();
+    let minor = 4.0 * (mean - spread).max(0.0).sqrt();
+    Ok((major, minor))
+}
