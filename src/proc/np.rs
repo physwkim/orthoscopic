@@ -58,38 +58,10 @@ pub(super) fn polyfit(x: &[f64], y: &[f64], deg: usize, x_dtype: Precision) -> R
     Ok(c)
 }
 
-/// `np.sum` of a contiguous array: pairwise over blocks of 128 with eight
-/// accumulators.
-pub(super) fn np_sum<T: Copy + Default + std::ops::Add<Output = T>>(a: &[T]) -> T {
-    let n = a.len();
-    if n < 8 {
-        return a.iter().fold(T::default(), |acc, &v| acc + v);
-    }
-    if n <= 128 {
-        let mut r = [T::default(); 8];
-        r.copy_from_slice(&a[..8]);
-        let mut i = 8;
-        while i + 8 <= n {
-            for (rj, &v) in r.iter_mut().zip(&a[i..i + 8]) {
-                *rj = *rj + v;
-            }
-            i += 8;
-        }
-        let mut res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
-        for &v in &a[i..] {
-            res = res + v;
-        }
-        return res;
-    }
-    let mut n2 = n / 2;
-    n2 -= n2 % 8;
-    np_sum(&a[..n2]) + np_sum(&a[n2..])
-}
-
 /// `np.mean` of a `float32` array: a `float32` sum divided in `float64`.
 /// NaN for an empty array.
 pub(super) fn mean_f32(a: &[f32]) -> f32 {
-    (f64::from(np_sum(a)) / a.len() as f64) as f32
+    (f64::from(num::np_sum(a)) / a.len() as f64) as f32
 }
 
 /// numpy's sort order: NaN after every number, `-0.0 == 0.0`.

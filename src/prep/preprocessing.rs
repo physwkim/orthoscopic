@@ -6,52 +6,18 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::ops::Add;
 
 use ndarray::{concatenate, s, Array1, Array2, ArrayView1, ArrayView2, Axis, Zip};
 
 use crate::ndi::{self, Complex64, PadMode};
-use crate::num::{median, polyfit, polyval};
+use crate::num::{self, median, polyfit, polyval};
 use crate::ski;
 use crate::{Error, Result};
-
-/// numpy's buffer size: a reduction sees its input in runs of this length.
-const NPY_BUFSIZE: usize = 8192;
-
-/// numpy's `*_pairwise_sum` over one run.
-fn pairwise_sum<T: Copy + Default + Add<Output = T>>(a: &[T]) -> T {
-    let n = a.len();
-    if n < 8 {
-        a.iter().fold(T::default(), |r, &v| r + v)
-    } else if n <= 128 {
-        let (blocks, tail) = a.as_chunks::<8>();
-        let mut r = blocks[0];
-        for block in &blocks[1..] {
-            for (rj, &v) in r.iter_mut().zip(block) {
-                *rj = *rj + v;
-            }
-        }
-        let res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
-        tail.iter().fold(res, |r, &v| r + v)
-    } else {
-        let half = n / 2 - (n / 2) % 8;
-        pairwise_sum(&a[..half]) + pairwise_sum(&a[half..])
-    }
-}
-
-/// `np.sum` over values given in C order, in numpy's summation order (the
-/// rounding of a `float32` sum decides which side of a threshold it lands).
-fn np_sum<T: Copy + Default + Add<Output = T>>(values: impl IntoIterator<Item = T>) -> T {
-    let values: Vec<T> = values.into_iter().collect();
-    values
-        .chunks(NPY_BUFSIZE)
-        .fold(T::default(), |acc, run| acc + pairwise_sum(run))
-}
 
 /// `np.mean` of `float64` values.
 fn np_mean(values: impl IntoIterator<Item = f64>) -> f64 {
     let values: Vec<f64> = values.into_iter().collect();
-    np_sum(values.iter().copied()) / values.len() as f64
+    num::np_sum(&values) / values.len() as f64
 }
 
 /// Ordering of `np.sort`: ascending, NaN last.
@@ -145,7 +111,8 @@ fn sorted_distances(list_cent: &Array2<f64>, i: usize) -> Vec<f64> {
 pub fn normalization(mat: ArrayView2<f32>, size: usize) -> Result<Array2<f32>> {
     let bck = ndi::median_filter(mat, (size, size))?;
     // numpy sums in float32 and divides in float64.
-    let mean = (f64::from(np_sum(bck.iter().copied())) / bck.len() as f64) as f32;
+    let mean = (f64::from(num::np_sum(&bck.iter().copied().collect::<Vec<f32>>()))
+        / bck.len() as f64) as f32;
     Ok(Zip::from(mat).and(&bck).map_collect(|&m, &b| mean * m / b))
 }
 
@@ -230,7 +197,8 @@ pub fn select_roi(mat: ArrayView2<f32>, ratio: f64, square: bool) -> ArrayView2<
 
 /// `_invert_dots_contrast`: make the dots the minority (white) phase.
 fn invert_dots_contrast(mat: Array2<f32>) -> Array2<f32> {
-    let ratio = f64::from(np_sum(mat.iter().copied())) / mat.len() as f64;
+    let ratio =
+        f64::from(num::np_sum(&mat.iter().copied().collect::<Vec<f32>>())) / mat.len() as f64;
     if ratio > 0.5 {
         let max_val = mat.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         mat.mapv_into(|v| max_val - v)

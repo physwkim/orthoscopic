@@ -4,7 +4,7 @@
 use ndarray::{Array1, Array2};
 
 use super::np::{
-    abs_diff, arange, argmax, argmin, mean_f32, np_sum, polyfit, sign_f32, solve_rows, Precision,
+    abs_diff, arange, argmax, argmin, mean_f32, polyfit, sign_f32, solve_rows, Precision,
 };
 use super::Mapping;
 use crate::num::minimize;
@@ -257,7 +257,7 @@ pub(super) fn func_opt(d0: f64, c0: f64, index_c0: usize, list_inter: &[f32], si
             r * r
         })
         .collect();
-    np_sum(&terms)
+    crate::num::np_sum(&terms)
 }
 
 /// `_optimize_intercept`: the line pitch that best explains the intercepts.
@@ -399,7 +399,7 @@ impl System {
             {
                 *t = f * p;
             }
-            let factor = np_sum(&terms);
+            let factor = crate::num::np_sum(&terms);
             if factor != 0.0 {
                 self.amatrix.extend(powers(factor * r, self.num_fact));
                 self.bmatrix.push(1.0 / factor);

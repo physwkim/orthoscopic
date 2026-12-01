@@ -15,6 +15,7 @@ mod sealed {
 pub trait Sample:
     sealed::Sealed
     + Copy
+    + Default
     + PartialOrd
     + Add<Output = Self>
     + Sub<Output = Self>

@@ -10,31 +10,6 @@ use crate::ndi::{self, Mode};
 use crate::num;
 use crate::{Error, Result};
 
-/// `np.sum` of a contiguous 1-D array: numpy's pairwise summation (plain
-/// loop below 8 elements, eight accumulators up to 128, halves above).
-pub(crate) fn np_sum(a: &[f64]) -> f64 {
-    let n = a.len();
-    if n < 8 {
-        // numpy starts from -0.0 so that an all-negative-zero sum keeps its sign.
-        return a.iter().fold(-0.0, |acc, v| acc + v);
-    }
-    if n <= 128 {
-        let mut r = [0.0; 8];
-        r.copy_from_slice(&a[..8]);
-        let (blocks, tail) = a[8..].as_chunks::<8>();
-        for block in blocks {
-            for (acc, v) in r.iter_mut().zip(block) {
-                *acc += v;
-            }
-        }
-        let head = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
-        return tail.iter().fold(head, |acc, v| acc + v);
-    }
-    let mut half = n / 2;
-    half -= half % 8;
-    np_sum(&a[..half]) + np_sum(&a[half..])
-}
-
 /// `np.clip(x, lo, hi)`, i.e. `minimum(maximum(x, lo), hi)`: NaN stays NaN
 /// and `hi` wins when `lo > hi`.
 fn np_clip(x: f64, lo: f64, hi: f64) -> f64 {
@@ -65,7 +40,7 @@ pub(crate) fn factor_power(list_fact: &[f64], r: f64) -> f64 {
         .enumerate()
         .map(|(i, f)| f * r.powf(i as f64))
         .collect();
-    np_sum(&terms)
+    num::np_sum(&terms)
 }
 
 /// `np.sum(np.asarray([f * r ** i for i, f in enumerate(list_fact)]), axis=0)`,
@@ -97,7 +72,7 @@ fn func_diff(ru: f64, rd: f64, list_fact: &[f64], terms: &mut [f64]) -> f64 {
     for (i, (t, f)) in terms.iter_mut().zip(list_fact).enumerate() {
         *t = f * np_ipow(ru, i);
     }
-    let diff = rd - ru * np_sum(terms);
+    let diff = rd - ru * num::np_sum(terms);
     diff * diff
 }
 
@@ -630,16 +605,5 @@ pub fn correct_perspective_image(
     match map_index {
         Some(map) => map.apply(mat, order, mode),
         None => generate_perspective_map(mat, list_coef)?.apply(mat, order, mode),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn np_sum_matches_sequential_below_eight() {
-        let a = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7];
-        assert_eq!(np_sum(&a), a.iter().fold(0.0, |s, v| s + v));
     }
 }

@@ -286,33 +286,9 @@ fn argsort(v: &[f64]) -> Vec<usize> {
     t
 }
 
-/// numpy's pairwise summation (`np.add.reduce` on a contiguous array), whose
-/// grouping decides the last bits of `np.mean` and `np.std`.
-fn pairwise_sum<T: Sample>(a: &[T]) -> T {
-    const BLOCK: usize = 128;
-    let n = a.len();
-    if n < 8 {
-        a.iter().fold(T::ZERO, |acc, &v| acc + v)
-    } else if n <= BLOCK {
-        let (chunks, rest) = a.as_chunks::<8>();
-        let mut r = chunks[0];
-        for chunk in &chunks[1..] {
-            for (acc, &v) in r.iter_mut().zip(chunk) {
-                *acc = *acc + v;
-            }
-        }
-        let res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
-        rest.iter().fold(res, |acc, &v| acc + v)
-    } else {
-        let mut n2 = n / 2;
-        n2 -= n2 % 8;
-        pairwise_sum(&a[..n2]) + pairwise_sum(&a[n2..])
-    }
-}
-
 /// `np.mean(a)` in the dtype of `a`; NaN for an empty slice.
 fn mean<T: Sample>(a: &[T]) -> T {
-    T::from_f64(pairwise_sum(a).to_f64() / a.len() as f64)
+    T::from_f64(num::np_sum(a).to_f64() / a.len() as f64)
 }
 
 /// `np.std(a)` in the dtype of `a`.
