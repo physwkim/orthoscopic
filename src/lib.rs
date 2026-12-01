@@ -6,8 +6,13 @@
 //! `Array2<f64>` of shape `(n, 2)`; a group of lines is a `Vec` of such sets.
 
 pub mod error;
+pub mod losa;
 pub mod ndi;
 pub mod num;
+pub mod post;
+pub mod prep;
+pub mod proc;
 pub mod ski;
+pub mod util;
 
 pub use error::{Error, Result};
