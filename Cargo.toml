@@ -9,5 +9,12 @@ description = "Camera calibration and lens-distortion correction (a Rust port of
 keywords = ["distortion", "calibration", "tomography", "lens", "imaging"]
 categories = ["science", "multimedia::images"]
 readme = "README.md"
+exclude = ["tests/fixtures", "tools"]
 
 [dependencies]
+ndarray = "0.16"
+rustfft = "6"
+thiserror = "2"
+
+[dev-dependencies]
+ndarray-npy = "0.9"
