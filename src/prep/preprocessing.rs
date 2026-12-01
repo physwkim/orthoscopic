@@ -11,7 +11,7 @@ use std::ops::Add;
 use ndarray::{concatenate, s, Array1, Array2, ArrayView1, ArrayView2, Axis, Zip};
 
 use crate::ndi::{self, Complex64, PadMode};
-use crate::num::{median, polyval};
+use crate::num::{median, polyfit, polyval};
 use crate::ski;
 use crate::{Error, Result};
 
@@ -147,109 +147,6 @@ pub fn normalization(mat: ArrayView2<f32>, size: usize) -> Result<Array2<f32>> {
     // numpy sums in float32 and divides in float64.
     let mean = (f64::from(np_sum(bck.iter().copied())) / bck.len() as f64) as f32;
     Ok(Zip::from(mat).and(&bck).map_collect(|&m, &b| mean * m / b))
-}
-
-/// `np.polyfit(x, y, deg)` on `float64`: the minimum-norm least-squares fit
-/// of the column-scaled Vandermonde matrix, singular values up to
-/// `len(x) * eps` of the largest counting as zero.
-///
-/// Private because `num::polyfit` stops with "SVD did not converge" on
-/// ordinary full-rank input: its Jacobi sweep asks for
-/// `|gamma| <= eps * sqrt(alpha * beta)`, which is the rounding noise of
-/// `gamma` itself. Here the bound is `rows * eps`.
-fn polyfit(x: ArrayView1<f64>, y: ArrayView1<f64>, deg: usize) -> Result<Array1<f64>> {
-    let (m, n) = (x.len(), deg + 1);
-    if m == 0 {
-        return Err(Error::InvalidParam(
-            "polyfit: expected non-empty vector for x".into(),
-        ));
-    }
-    let mut lhs = Array2::<f64>::ones((m, n));
-    for (i, &xi) in x.iter().enumerate() {
-        for k in (0..deg).rev() {
-            lhs[[i, k]] = lhs[[i, k + 1]] * xi;
-        }
-    }
-    let scale: Vec<f64> = lhs
-        .columns()
-        .into_iter()
-        .map(|c| c.iter().map(|v| v * v).sum::<f64>().sqrt())
-        .collect();
-    for mut row in lhs.rows_mut() {
-        for (v, s) in row.iter_mut().zip(&scale) {
-            *v /= s;
-        }
-    }
-    if lhs.iter().chain(y.iter()).any(|v| !v.is_finite()) {
-        return Err(Error::Numerical("polyfit: non-finite input".into()));
-    }
-    // One-sided Jacobi needs a tall matrix; a wide one goes in transposed,
-    // which swaps the roles of `u` and `v`.
-    let tall = m >= n;
-    let (rows, cols) = if tall { (m, n) } else { (n, m) };
-    let mut u: Vec<Vec<f64>> = (0..cols)
-        .map(|c| {
-            (0..rows)
-                .map(|r| if tall { lhs[[r, c]] } else { lhs[[c, r]] })
-                .collect()
-        })
-        .collect();
-    let mut v: Vec<Vec<f64>> = (0..cols)
-        .map(|c| (0..cols).map(|r| f64::from(u8::from(r == c))).collect())
-        .collect();
-    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(p, q)| p * q).sum::<f64>();
-    let tol = rows as f64 * f64::EPSILON;
-    let mut sweeps = 0;
-    loop {
-        let mut converged = true;
-        for p in 0..cols.saturating_sub(1) {
-            for q in p + 1..cols {
-                let (alpha, beta, gamma) =
-                    (dot(&u[p], &u[p]), dot(&u[q], &u[q]), dot(&u[p], &u[q]));
-                if gamma == 0.0 || gamma.abs() <= tol * (alpha * beta).sqrt() {
-                    continue;
-                }
-                converged = false;
-                let zeta = (beta - alpha) / (2.0 * gamma);
-                let t = zeta.signum() / (zeta.abs() + (1.0 + zeta * zeta).sqrt());
-                let c = 1.0 / (1.0 + t * t).sqrt();
-                let s = c * t;
-                for m in [&mut u, &mut v] {
-                    for i in 0..m[p].len() {
-                        let (mp, mq) = (m[p][i], m[q][i]);
-                        m[p][i] = c * mp - s * mq;
-                        m[q][i] = s * mp + c * mq;
-                    }
-                }
-            }
-        }
-        if converged {
-            break;
-        }
-        sweeps += 1;
-        if sweeps == 60 {
-            return Err(Error::Numerical("polyfit: SVD did not converge".into()));
-        }
-    }
-    // The columns of `u` carry their singular value, hence `/ s2` below.
-    let s2: Vec<f64> = u.iter().map(|c| dot(c, c)).collect();
-    let cutoff = m as f64 * f64::EPSILON * s2.iter().copied().fold(0.0, f64::max).sqrt();
-    let y = y.to_vec();
-    let mut coef = Array1::<f64>::zeros(n);
-    for k in 0..cols {
-        if s2[k] == 0.0 || s2[k].sqrt() <= cutoff {
-            continue;
-        }
-        let (from_y, into_coef) = if tall { (&u[k], &v[k]) } else { (&v[k], &u[k]) };
-        let weight = dot(from_y, &y) / s2[k];
-        for (c, w) in coef.iter_mut().zip(into_coef) {
-            *c += weight * w;
-        }
-    }
-    for (c, s) in coef.iter_mut().zip(&scale) {
-        *c /= s;
-    }
-    Ok(coef)
 }
 
 /// `_make_window`: Gaussian centred on the middle of the array.
