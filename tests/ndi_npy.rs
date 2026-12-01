@@ -30,6 +30,7 @@ fn assert_close<T: Copy + Into<f64>, D: Dimension>(
     }
 }
 
+/// Exact: the padded values are numpy's to the last bit.
 fn pad(tag: &str, mode: PadMode) {
     let mat: Array2<f32> = load("pad_mat");
     for (case, width) in [
@@ -38,15 +39,30 @@ fn pad(tag: &str, mode: PadMode) {
         ("onesided", [(0, 0), (2, 0)]),
     ] {
         let got = ndi::pad(mat.view(), width, mode).unwrap();
-        assert_close(case, &got, &load(&format!("pad_mat_{tag}_{case}")));
+        assert_eq!(
+            got,
+            load::<Array2<f32>>(&format!("pad_mat_{tag}_{case}")),
+            "{case}"
+        );
     }
-    let single: Array2<f32> = load("pad_single");
-    let got = ndi::pad(single.view(), [(2, 3), (1, 1)], mode).unwrap();
-    assert_close("single row", &got, &load(&format!("pad_single_{tag}")));
+    // An edge sample of 0 changes how numpy computes every ramp of that side.
+    for name in ["single", "zero", "dot", "big"] {
+        let mat: Array2<f32> = load(&format!("pad_{name}"));
+        let got = ndi::pad(mat.view(), [(2, 3), (1, 4)], mode).unwrap();
+        assert_eq!(
+            got,
+            load::<Array2<f32>>(&format!("pad_{name}_{tag}")),
+            "{name}"
+        );
+    }
     let line: Array1<f64> = load("pad_line");
     for (case, width) in [("narrow", (4, 4)), ("wide", (25, 13))] {
         let got = ndi::pad1d(line.view(), width, mode).unwrap();
-        assert_close(case, &got, &load(&format!("pad_line_{tag}_{case}")));
+        assert_eq!(
+            got,
+            load::<Array1<f64>>(&format!("pad_line_{tag}_{case}")),
+            "{case}"
+        );
     }
 }
 

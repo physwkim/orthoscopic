@@ -260,12 +260,18 @@ def numpy_routines():
     line = np.cumsum(rng.standard_normal(11)) + 3.0
     save("pad_mat", mat, np.float32)
     save("pad_line", line, np.float64)
-    save("pad_single", mat[:1, :], np.float32)
+    zero = mat[:4, :6].copy()
+    zero[0, 2] = zero[3, 4] = zero[1, 0] = zero[2, 5] = 0.0
+    extra = {"single": mat[:1, :], "zero": zero, "dot": mat[4:5, 7:8],
+             "big": grey(64, (20, 150))}
+    for name, small in extra.items():
+        save(f"pad_{name}", small, np.float32)
     for mode in PAD_MODES:
         save(f"pad_mat_{mode}_narrow", np.pad(mat, ((3, 5), (4, 2)), mode=mode), np.float32)
         save(f"pad_mat_{mode}_wide", np.pad(mat, ((20, 11), (13, 30)), mode=mode), np.float32)
         save(f"pad_mat_{mode}_onesided", np.pad(mat, ((0, 0), (2, 0)), mode=mode), np.float32)
-        save(f"pad_single_{mode}", np.pad(mat[:1, :], ((2, 3), (1, 1)), mode=mode), np.float32)
+        for name, small in extra.items():
+            save(f"pad_{name}_{mode}", np.pad(small, ((2, 3), (1, 4)), mode=mode), np.float32)
         save(f"pad_line_{mode}_narrow", np.pad(line, (4, 4), mode), np.float64)
         save(f"pad_line_{mode}_wide", np.pad(line, (25, 13), mode), np.float64)
     for name, shape in (("odd", (17, 23)), ("even", (32, 20)), ("thin", (2, 5))):

@@ -6,6 +6,8 @@ use rustfft::FftPlanner;
 
 pub use rustfft::num_complex::Complex64;
 
+use super::Sample;
+use crate::num;
 use crate::{Error, Result};
 
 /// `mode` of `numpy.pad`, with numpy's defaults for each (`constant_values=0`,
@@ -54,23 +56,56 @@ fn pad_source(i: isize, n: usize, mode: PadMode) -> Option<usize> {
     Some(j as usize)
 }
 
-/// Fills the pads of one line whose `n` data samples start at `before`, for
-/// the modes that compute values.
-fn fill_line(line: &mut [f64], before: usize, n: usize, mode: PadMode) {
-    let after = line.len() - before - n;
+/// `np.linspace(0, edge, num, endpoint=False)[k]` in the dtype of `edge`:
+/// numpy multiplies by the step unless a step of the same call is zero.
+fn ramp<T: Sample>(k: usize, num: usize, edge: T, zero_step: bool) -> T {
+    let (k, num) = (T::from_f64(k as f64), T::from_f64(num as f64));
+    if zero_step {
+        k / num * edge
+    } else {
+        k * (edge / num)
+    }
+}
+
+/// Fills the pads of the lines of one axis, whose `n` data samples start at
+/// `before`, for the modes that compute values, in the arithmetic numpy
+/// uses for the dtype. `pairwise` is false where numpy reduces across the
+/// lines of a 2-D array one sample at a time.
+fn fill_lines<T: Sample>(
+    lines: &mut [Vec<T>],
+    before: usize,
+    n: usize,
+    mode: PadMode,
+    pairwise: bool,
+) {
+    let Some(len) = lines.first().map(Vec::len) else {
+        return;
+    };
+    let after = len - before - n;
     match mode {
         PadMode::Mean => {
-            let mean = line[before..before + n].iter().sum::<f64>() / n as f64;
-            line[..before].fill(mean);
-            line[before + n..].fill(mean);
+            for line in lines {
+                let data = &line[before..before + n];
+                let sum = if pairwise {
+                    num::np_sum(data)
+                } else {
+                    data[1..].iter().fold(data[0], |acc, &v| acc + v)
+                };
+                let mean = sum / T::from_f64(n as f64);
+                line[..before].fill(mean);
+                line[before + n..].fill(mean);
+            }
         }
         PadMode::LinearRamp => {
-            let (first, last) = (line[before], line[before + n - 1]);
-            for (k, v) in line[..before].iter_mut().enumerate() {
-                *v = k as f64 * (first / before as f64);
-            }
-            for (k, v) in line[before + n..].iter_mut().rev().enumerate() {
-                *v = k as f64 * (last / after as f64);
+            for (num, edge, reversed) in [(before, before, false), (after, before + n - 1, true)] {
+                let count = T::from_f64(num as f64);
+                let zero_step = lines.iter().any(|l| l[edge] / count == T::ZERO);
+                for line in lines.iter_mut() {
+                    for k in 0..num {
+                        let at = if reversed { len - 1 - k } else { k };
+                        line[at] = ramp(k, num, line[edge], zero_step);
+                    }
+                }
             }
         }
         _ => {}
@@ -117,25 +152,18 @@ pub fn pad(
         return Ok(out);
     }
     // numpy pads axis by axis, so the column pads see the padded rows.
-    let mut line = vec![0.0; oh];
-    for c in left..left + w {
-        for (v, &m) in line.iter_mut().zip(out.column(c)) {
-            *v = f64::from(m);
-        }
-        fill_line(&mut line, top, h, mode);
-        for (o, &v) in out.column_mut(c).iter_mut().zip(&line) {
-            *o = v as f32;
-        }
+    let mut columns: Vec<Vec<f32>> = (left..left + w).map(|c| out.column(c).to_vec()).collect();
+    fill_lines(&mut columns, top, h, mode, false);
+    for (c, line) in (left..).zip(&columns) {
+        out.column_mut(c)
+            .iter_mut()
+            .zip(line)
+            .for_each(|(o, &v)| *o = v);
     }
-    line.resize(ow, 0.0);
-    for mut row in out.rows_mut() {
-        for (v, &m) in line.iter_mut().zip(row.iter()) {
-            *v = f64::from(m);
-        }
-        fill_line(&mut line, left, w, mode);
-        for (o, &v) in row.iter_mut().zip(&line) {
-            *o = v as f32;
-        }
+    let mut rows: Vec<Vec<f32>> = out.rows().into_iter().map(|r| r.to_vec()).collect();
+    fill_lines(&mut rows, left, w, mode, true);
+    for (mut row, line) in out.rows_mut().into_iter().zip(&rows) {
+        row.iter_mut().zip(line).for_each(|(o, &v)| *o = v);
     }
     Ok(out)
 }
@@ -161,9 +189,11 @@ pub fn pad1d(
     for (o, &v) in line[before..].iter_mut().zip(data) {
         *o = v;
     }
+    let mut lines = [line];
     if n > 0 {
-        fill_line(&mut line, before, n, mode);
+        fill_lines(&mut lines, before, n, mode, true);
     }
+    let [line] = lines;
     Ok(Array1::from_vec(line))
 }
 
