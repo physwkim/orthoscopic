@@ -124,7 +124,8 @@ fn map_lines(
 /// applied to any number of images of that shape.
 ///
 /// The coordinates are held as discorpy passes them to `map_coordinates`:
-/// clipped to the image and rounded to `float32`.
+/// those of [`CoordMap::backward`] and [`CoordMap::perspective`] clipped to
+/// the image and rounded to `float32`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoordMap {
     height: usize,
@@ -179,6 +180,30 @@ impl CoordMap {
                 xs.push(f64::from(np_clip(xd, 0.0, xmax) as f32));
                 ys.push(f64::from(np_clip(yd, 0.0, ymax) as f32));
             }
+        }
+        Ok(Self {
+            height,
+            width,
+            ys,
+            xs,
+        })
+    }
+
+    /// A map from the caller's own source coordinates, row-major for a
+    /// `height × width` image: what discorpy takes as `map_index`. They are
+    /// used as given, neither clipped nor rounded.
+    pub fn from_coordinates(
+        height: usize,
+        width: usize,
+        ys: Vec<f64>,
+        xs: Vec<f64>,
+    ) -> Result<Self> {
+        if ys.len() != height * width || xs.len() != height * width {
+            return Err(Error::InvalidParam(format!(
+                "{} rows and {} columns given for a map of {height}x{width}",
+                ys.len(),
+                xs.len()
+            )));
         }
         Ok(Self {
             height,

@@ -188,6 +188,16 @@ def perspective_image():
     save("perspective_map_xs", map_index[1].ravel(), np.float64)
     out = post.correct_perspective_image(mat, PERS_IMAGE, map_index=map_index)
     save("perspective_image_map", out, np.float32)
+    # The caller's own map: float64, unclipped, partly outside the image.
+    rows, cols = np.mgrid[0:mat.shape[0], 0:mat.shape[1]].astype(np.float64)
+    own = (rows * 1.07 - 2.3 + 0.01 * cols).reshape(-1, 1), \
+        (cols * 0.96 + 3.1 - 0.02 * rows).reshape(-1, 1)
+    save("perspective_own_ys", own[0].ravel(), np.float64)
+    save("perspective_own_xs", own[1].ravel(), np.float64)
+    for order, mode in ((1, "reflect"), (3, "constant")):
+        out = post.correct_perspective_image(mat, PERS_IMAGE, order=order,
+                                             mode=mode, map_index=own)
+        save(f"perspective_image_own_{order}_{mode}", out, np.float32)
 
 
 if __name__ == "__main__":

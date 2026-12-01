@@ -226,3 +226,27 @@ fn correct_perspective_image_with_map() {
     assert_close("map_index", &got, &want);
     assert!(post::generate_perspective_map(mat.view(), &[1.0; 9]).is_err());
 }
+
+/// `map_index` from the caller: used as given, outside the image too.
+#[test]
+fn correct_perspective_image_with_own_map() {
+    let mat: Array2<f32> = load("image");
+    let coef: Array1<f64> = load("perspective_image_coef");
+    let ys: Array1<f64> = load("perspective_own_ys");
+    let xs: Array1<f64> = load("perspective_own_xs");
+    let (height, width) = mat.dim();
+    let map = CoordMap::from_coordinates(height, width, ys.to_vec(), xs.to_vec()).unwrap();
+    for (order, mode, name) in [
+        (1, Mode::Reflect, "1_reflect"),
+        (3, Mode::Constant, "3_constant"),
+    ] {
+        let want: Array2<f32> = load(&format!("perspective_image_own_{name}"));
+        let got =
+            post::correct_perspective_image(mat.view(), &coef.to_vec(), order, mode, Some(&map))
+                .unwrap();
+        assert_close(name, &got, &want);
+    }
+    assert!(
+        CoordMap::from_coordinates(height, width, ys.to_vec(), xs.to_vec()[1..].to_vec()).is_err()
+    );
+}
