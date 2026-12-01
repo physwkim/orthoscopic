@@ -219,6 +219,30 @@ def gen_minimize(rng):
     save("minimize_quadratic3_out", _minimum(_quadratic3, [0.0, 0.0, 0.0]))
 
 
+def gen_fsolve(rng):
+    # proc.processing._find_cross_point_between_parabolas.
+    args, out = [], []
+    for k in range(80):
+        scale = 1.0 if k < 60 else 30.0
+        coefs = [rng.normal(0, 3e-6) * scale, rng.normal(0, 0.03) * scale,
+                 rng.uniform(-1100.0, 1100.0),
+                 rng.normal(0, 3e-6) * scale, rng.normal(0, 0.03) * scale,
+                 rng.uniform(-1100.0, 1100.0)]
+        a1, b1, c1, a2, b2, c2 = coefs
+
+        def equations(vals):
+            x, y = vals
+            return a1 * x ** 2 + b1 * x + c1 - y, a2 * y ** 2 + b2 * y + c2 - x
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            x, info, ier, _ = optimize.fsolve(equations, (0, 0), full_output=True)
+        args.append(coefs)
+        out.append(list(x) + [ier, info["nfev"]])
+    save("fsolve_args", args)
+    save("fsolve_out", out)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     gen_polyfit(np.random.default_rng(1001))
@@ -226,6 +250,7 @@ def main():
     gen_roots(np.random.default_rng(1003))
     gen_stats(np.random.default_rng(1004))
     gen_minimize(np.random.default_rng(1005))
+    gen_fsolve(np.random.default_rng(1006))
 
 
 if __name__ == "__main__":

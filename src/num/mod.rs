@@ -2,12 +2,15 @@
 //!
 //! Data arrays are `ndarray` views; optimiser parameter vectors are slices.
 
+mod fsolve;
 mod linalg;
 mod minimize;
+mod minpack;
 mod poly;
 mod roots;
 mod stats;
 
+pub use fsolve::{fsolve, FsolveStatus, Root};
 pub use linalg::lstsq;
 pub use minimize::{minimize, MinimizeStatus, Minimum};
 pub use poly::{polyfit, polyval};
