@@ -6,6 +6,7 @@
 //! `Array2<f64>` of shape `(n, 2)`; a group of lines is a `Vec` of such sets.
 
 pub mod error;
+#[cfg(feature = "io")]
 pub mod losa;
 pub mod ndi;
 pub mod num;

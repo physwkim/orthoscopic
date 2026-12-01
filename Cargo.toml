@@ -12,9 +12,19 @@ readme = "README.md"
 exclude = ["tests/fixtures", "tools"]
 
 [dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "bmp"], optional = true }
 ndarray = "0.16"
+png = { version = "0.18", optional = true }
+rust-hdf5 = { version = "0.7.10", optional = true }
 rustfft = "6"
+serde_json = { version = "1.0.154", features = ["float_roundtrip"], optional = true }
 thiserror = "2"
+tiff = { version = "0.11", optional = true }
 
 [dev-dependencies]
 ndarray-npy = "0.9"
+
+[features]
+default = ["io"]
+# `losa`: image, HDF5 and coefficient-file I/O.
+io = ["dep:image", "dep:png", "dep:tiff", "dep:rust-hdf5", "dep:serde_json"]
