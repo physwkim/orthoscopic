@@ -3,6 +3,7 @@
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
+use super::Sample;
 use crate::{Error, Result};
 
 /// Boundary extension of the filters, named as in scipy.
@@ -85,9 +86,13 @@ pub fn gaussian_filter1d(data: ArrayView1<f64>, sigma: f64, mode: Extend) -> Res
 }
 
 /// `scipy.ndimage.gaussian_filter(mat, sigma, mode=mode)`. As in scipy the
-/// result of the row-axis pass is rounded to `f32` before the column-axis
-/// pass.
-pub fn gaussian_filter(mat: ArrayView2<f32>, sigma: f64, mode: Extend) -> Result<Array2<f32>> {
+/// result of the row-axis pass is rounded to the sample type before the
+/// column-axis pass.
+pub fn gaussian_filter<T: Sample>(
+    mat: ArrayView2<T>,
+    sigma: f64,
+    mode: Extend,
+) -> Result<Array2<T>> {
     let mut out = mat.to_owned();
     let Some(kernel) = gaussian_kernel(sigma)? else {
         return Ok(out);
@@ -101,22 +106,22 @@ pub fn gaussian_filter(mat: ArrayView2<f32>, sigma: f64, mode: Extend) -> Result
     let mut res = vec![0.0; h];
     for c in 0..w {
         for (v, &m) in line.iter_mut().zip(out.column(c)) {
-            *v = f64::from(m);
+            *v = m.to_f64();
         }
         correlate_line(&line, &kernel, mode, &mut ext, &mut res);
         for (o, &v) in out.column_mut(c).iter_mut().zip(&res) {
-            *o = v as f32;
+            *o = T::from_f64(v);
         }
     }
     line.resize(w, 0.0);
     res.resize(w, 0.0);
     for mut row in out.rows_mut() {
         for (v, &m) in line.iter_mut().zip(row.iter()) {
-            *v = f64::from(m);
+            *v = m.to_f64();
         }
         correlate_line(&line, &kernel, mode, &mut ext, &mut res);
         for (o, &v) in row.iter_mut().zip(&res) {
-            *o = v as f32;
+            *o = T::from_f64(v);
         }
     }
     Ok(out)

@@ -3,6 +3,7 @@
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
+use super::Sample;
 use crate::{Error, Result};
 
 /// Boundary mode of the interpolation routines, named as in scipy.
@@ -282,9 +283,11 @@ struct Grid<'a, T> {
     npad: usize,
 }
 
-impl<T: Copy + Into<f64>> Grid<'_, T> {
+impl<T: Sample> Grid<'_, T> {
+    /// The interpolated value in double precision, before it is rounded to
+    /// the dtype of the output.
     #[inline]
-    fn sample(&self, y: f64, x: f64, order: usize, mode: Mode) -> f32 {
+    fn sample(&self, y: f64, x: f64, order: usize, mode: Mode) -> f64 {
         let (Some(ty), Some(tx)) = (
             taps(y, self.rows, order, mode, self.npad),
             taps(x, self.cols, order, mode, self.npad),
@@ -295,18 +298,18 @@ impl<T: Copy + Into<f64>> Grid<'_, T> {
         for (&i, &wy) in ty.idx[..=order].iter().zip(&ty.w) {
             let row = &self.data[i * self.cols..(i + 1) * self.cols];
             for (&j, &wx) in tx.idx[..=order].iter().zip(&tx.w) {
-                let c: f64 = row[j].into();
+                let c = row[j].to_f64();
                 t += if order > 0 { c * wy * wx } else { c };
             }
         }
-        t as f32
+        t
     }
 }
 
 /// Prefiltered coefficients of `input` in double precision, padded by the
 /// returned amount when the mode needs it.
-fn spline_coefficients(
-    input: ArrayView2<f32>,
+fn spline_coefficients<T: Sample>(
+    input: ArrayView2<T>,
     order: usize,
     mode: Mode,
 ) -> (Vec<f64>, usize, usize, usize) {
@@ -318,7 +321,7 @@ fn spline_coefficients(
         let sr = r.saturating_sub(npad).min(h - 1);
         for c in 0..cols {
             let sc = c.saturating_sub(npad).min(w - 1);
-            data.push(f64::from(input[[sr, sc]]));
+            data.push(input[[sr, sc]].to_f64());
         }
     }
     let poles = filter_poles(order);
@@ -340,13 +343,13 @@ fn spline_coefficients(
 
 /// `scipy.ndimage.map_coordinates(input, (ys, xs), order=order, mode=mode)`
 /// with the default prefilter and `cval=0`; one output per `(ys[k], xs[k])`.
-pub fn map_coordinates(
-    input: ArrayView2<f32>,
+pub fn map_coordinates<T: Sample>(
+    input: ArrayView2<T>,
     ys: &[f64],
     xs: &[f64],
     order: usize,
     mode: Mode,
-) -> Result<Vec<f32>> {
+) -> Result<Vec<T>> {
     if order > MAX_ORDER {
         return Err(Error::InvalidParam(format!(
             "spline order {order} not in 0..=5"
@@ -369,7 +372,7 @@ pub fn map_coordinates(
         let data = match input.as_slice() {
             Some(s) => s,
             None => {
-                owned = input.iter().copied().collect::<Vec<f32>>();
+                owned = input.iter().copied().collect::<Vec<T>>();
                 &owned
             }
         };
@@ -380,7 +383,7 @@ pub fn map_coordinates(
             npad: 0,
         };
         Ok(coords
-            .map(|(&y, &x)| grid.sample(y, x, order, mode))
+            .map(|(&y, &x)| T::from_f64(grid.sample(y, x, order, mode)))
             .collect())
     } else {
         let (data, rows, cols, npad) = spline_coefficients(input, order, mode);
@@ -391,7 +394,7 @@ pub fn map_coordinates(
             npad,
         };
         Ok(coords
-            .map(|(&y, &x)| grid.sample(y, x, order, mode))
+            .map(|(&y, &x)| T::from_f64(grid.sample(y, x, order, mode)))
             .collect())
     }
 }

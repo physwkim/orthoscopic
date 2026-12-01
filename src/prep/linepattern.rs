@@ -4,10 +4,11 @@
 //! rounding that goes with it decides ties between neighbouring samples.
 //! The profile functions are therefore generic over [`Sample`]: `f32` for a
 //! profile cut from an `f32` image or sinogram, `f64` for one cut from the
-//! `float64` image `normalization_fft` returns in discorpy.
+//! `float64` image `normalization_fft` returns in discorpy. The cross-point
+//! search carries that image in `f64` too.
 
 use std::f64::consts::PI;
-use std::ops::{Add, Div, Mul, Range, Sub};
+use std::ops::Range;
 
 use ndarray::{s, Array1, Array2, ArrayView1, ArrayView2};
 
@@ -17,65 +18,7 @@ use crate::prep::preprocessing as prep;
 use crate::ski;
 use crate::{Error, Result};
 
-mod sealed {
-    pub trait Float: Copy + PartialOrd {
-        const ZERO: Self;
-        /// numpy's cast from `float64` (round to nearest).
-        fn from_f64(v: f64) -> Self;
-        fn to_f64(self) -> f64;
-        fn abs(self) -> Self;
-        fn sqrt(self) -> Self;
-        fn is_nan(self) -> bool;
-    }
-
-    impl Float for f32 {
-        const ZERO: Self = 0.0;
-        fn from_f64(v: f64) -> Self {
-            v as f32
-        }
-        fn to_f64(self) -> f64 {
-            f64::from(self)
-        }
-        fn abs(self) -> Self {
-            f32::abs(self)
-        }
-        fn sqrt(self) -> Self {
-            f32::sqrt(self)
-        }
-        fn is_nan(self) -> bool {
-            f32::is_nan(self)
-        }
-    }
-
-    impl Float for f64 {
-        const ZERO: Self = 0.0;
-        fn from_f64(v: f64) -> Self {
-            v
-        }
-        fn to_f64(self) -> f64 {
-            self
-        }
-        fn abs(self) -> Self {
-            f64::abs(self)
-        }
-        fn sqrt(self) -> Self {
-            f64::sqrt(self)
-        }
-        fn is_nan(self) -> bool {
-            f64::is_nan(self)
-        }
-    }
-}
-
-/// Sample type of a 1-D profile: `f32` or `f64`, standing for the numpy
-/// dtype the arithmetic is rounded to.
-pub trait Sample:
-    sealed::Float + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Div<Output = Self>
-{
-}
-
-impl Sample for f32 {}
-impl Sample for f64 {}
+pub use crate::ndi::Sample;
 
 /// Which extremum to locate (discorpy's `option`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -859,12 +802,12 @@ fn calc_index_range(
 /// Intensity profile along a line tilted by `angle_deg` (counterclockwise)
 /// that starts at row or column `index` (`get_tilted_profile`). Returns the
 /// x-positions, the y-positions and the intensities.
-pub fn get_tilted_profile(
-    mat: ArrayView2<f32>,
+pub fn get_tilted_profile<T: Sample>(
+    mat: ArrayView2<T>,
     index: f64,
     angle_deg: f64,
     direction: Direction,
-) -> Result<(Array1<f64>, Array1<f64>, Array1<f32>)> {
+) -> Result<(Array1<f64>, Array1<f64>, Array1<T>)> {
     let (height, width) = mat.dim();
     let (min_idx, max_idx) = calc_index_range(height, width, angle_deg, direction)?;
     let angle = angle_deg * PI / 180.0;
@@ -980,15 +923,29 @@ fn get_cross_points(
     opts: &CrossOptions,
     hor: bool,
 ) -> Result<Array2<f64>> {
-    let (height, width) = mat.dim();
     let mut mat = mat.to_owned();
     if opts.bgr == Background::Bright {
         let max = amax(mat.iter().copied())?;
         mat.mapv_inplace(|v| max - v);
     }
+    // discorpy's normalised image is float64, and so is all that follows.
     if opts.norm {
-        mat = prep::normalization_fft(mat.view(), 5.0, 100, PadMode::Reflect)?;
+        let mat = prep::normalization_fft_f64(mat.view(), 5.0, 100, PadMode::Reflect)?;
+        cross_points_on(mat, slope, dist, opts, hor)
+    } else {
+        cross_points_on(mat, slope, dist, opts, hor)
     }
+}
+
+/// The cross-point search on the prepared image, in its sample type.
+fn cross_points_on<T: Sample>(
+    mut mat: Array2<T>,
+    slope: f64,
+    dist: f64,
+    opts: &CrossOptions,
+    hor: bool,
+) -> Result<Array2<f64>> {
+    let (height, width) = mat.dim();
     if opts.denoise {
         mat = ndi::gaussian_filter(mat.view(), 3.0, Extend::Reflect)?;
     }
@@ -1023,12 +980,7 @@ fn get_cross_points(
         let last = profile.len() - 1;
         let (dx, dy) = (xlist[last] - xlist[0], ylist[last] - ylist[0]);
         let scale = (dx * dx + dy * dy).sqrt() / (len_along as f64 - 1.0);
-        // discorpy's normalised image is float64, and so is its profile.
-        let rlist = if opts.norm {
-            profile_extrema(profile.mapv(f64::from), opts.chessboard, &ext_opts)?
-        } else {
-            profile_extrema(profile, opts.chessboard, &ext_opts)?
-        };
+        let rlist = profile_extrema(profile, opts.chessboard, &ext_opts)?;
         let (step_x, step_y) = if hor {
             (angle.sin(), angle.cos())
         } else {

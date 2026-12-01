@@ -192,13 +192,24 @@ pub fn normalization_fft(
     pad: usize,
     mode: PadMode,
 ) -> Result<Array2<f32>> {
+    Ok(normalization_fft_f64(mat, sigma, pad, mode)?.mapv(|v| v as f32))
+}
+
+/// `normalization_fft` in the `float64` discorpy returns it in, for callers
+/// that go on computing with it as discorpy does.
+pub fn normalization_fft_f64(
+    mat: ArrayView2<f32>,
+    sigma: f64,
+    pad: usize,
+    mode: PadMode,
+) -> Result<Array2<f64>> {
     let bck = apply_fft_filter(mat, sigma, pad, mode)?;
     // numpy multiplies the float32 image by the mean in float32, then
     // divides by the float64 background.
     let mean = np_mean(bck.iter().copied()) as f32;
     Ok(Zip::from(mat)
         .and(&bck)
-        .map_collect(|&m, &b| (f64::from(mean * m) / b) as f32))
+        .map_collect(|&m, &b| f64::from(mean * m) / b))
 }
 
 /// Central region of `mat` covering `ratio` (clamped to `[0.05, 1]`) of each

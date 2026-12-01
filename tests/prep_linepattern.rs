@@ -45,12 +45,6 @@ fn cross_tol(k: usize) -> Option<Tol> {
         // Constant sorted middle half, as `EXTREMA_RESIDUE` (27, 29), and
         // one peak accepted or rejected by the Gaussian fit (16, 17, 32).
         16 | 17 | 27 | 29 | 32 => return None,
-        // `norm`: discorpy carries the normalised image in float64,
-        // `normalization_fft` here returns f32.
-        20 | 21 | 36 | 37 => 5e-4,
-        // The same on the synthetic chessboard, whose flat squares leave
-        // the parabola of the sub-pixel step nearly degenerate.
-        42 | 43 => 0.1,
         _ => 1e-4,
     };
     Some(Tol { abs, rel: 0.0 })
