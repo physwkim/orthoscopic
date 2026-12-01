@@ -136,27 +136,88 @@ fn from_dynamic(image: DynamicImage) -> Raw {
     }
 }
 
+/// An uncompressed BMP with several pixels to the byte.
+struct PackedBmp {
+    offset: u64,
+    width: usize,
+    height: usize,
+    top_down: bool,
+    bits: usize,
+}
+
+/// `BmpDecoder`'s indexed output copies one byte per pixel, so it cannot
+/// give the indices of a 1-, 2- or 4-bit image; those are unpacked here.
+fn packed_bmp(head: &[u8]) -> Option<PackedBmp> {
+    let le = |at: usize, len: usize| {
+        let bytes = head.get(at..at + len)?;
+        Some(bytes.iter().rev().fold(0u32, |v, &b| v << 8 | u32::from(b)))
+    };
+    let (width, height, bits, compression) = if le(14, 4)? == 12 {
+        (le(18, 2)? as i32, le(20, 2)? as i32, le(24, 2)?, 0)
+    } else {
+        (le(18, 4)? as i32, le(22, 4)? as i32, le(28, 2)?, le(30, 4)?)
+    };
+    (matches!(bits, 1 | 2 | 4) && compression == 0 && width > 0 && height != 0).then(|| PackedBmp {
+        offset: u64::from(le(10, 4).unwrap_or(0)),
+        width: width as usize,
+        height: height.unsigned_abs() as usize,
+        top_down: height < 0,
+        bits: bits as usize,
+    })
+}
+
+fn read_packed_bmp(mut file: BufReader<File>, bmp: &PackedBmp) -> Result<Raw> {
+    file.seek(SeekFrom::Start(bmp.offset)).map_err(invalid)?;
+    let mut row = vec![0u8; (bmp.bits * bmp.width).div_ceil(32) * 4];
+    let mut data = vec![0.0; bmp.height * bmp.width];
+    let mask = (1u8 << bmp.bits) - 1;
+    for stored in 0..bmp.height {
+        file.read_exact(&mut row).map_err(invalid)?;
+        let at = if bmp.top_down {
+            stored
+        } else {
+            bmp.height - 1 - stored
+        };
+        for (x, out) in data[at * bmp.width..][..bmp.width].iter_mut().enumerate() {
+            let bit = x * bmp.bits;
+            *out = f32::from(row[bit / 8] >> (8 - bmp.bits - bit % 8) & mask);
+        }
+    }
+    Ok(Raw {
+        data,
+        height: bmp.height,
+        width: bmp.width,
+        channels: 1,
+    })
+}
+
 /// The format is taken from the first bytes, as PIL does, not from the name.
 fn read(file_path: &Path) -> Result<Raw> {
     let path = get_path(file_path, true)?;
     let mut file = File::open(&path).map_err(invalid)?;
-    let mut magic = [0u8; 4];
-    let got = file.read(&mut magic).map_err(invalid)?;
+    let mut head = Vec::with_capacity(34);
+    Read::by_ref(&mut file)
+        .take(34)
+        .read_to_end(&mut head)
+        .map_err(invalid)?;
     file.seek(SeekFrom::Start(0)).map_err(invalid)?;
     let file = BufReader::new(file);
-    match &magic[..got] {
+    match &head[..head.len().min(4)] {
         [0x89, b'P', b'N', b'G'] => read_png(file),
         [b'I', b'I', 42 | 43, 0] | [b'M', b'M', 0, 42 | 43] => read_tiff(file),
-        [b'B', b'M', ..] => {
-            let mut decoder = BmpDecoder::new(file).map_err(invalid)?;
-            if decoder.get_palette().is_some() {
-                // PIL gives the palette indices, not the colours.
-                decoder.set_indexed_color(true);
+        [b'B', b'M', ..] => match packed_bmp(&head) {
+            Some(layout) => read_packed_bmp(file, &layout),
+            None => {
+                let mut decoder = BmpDecoder::new(file).map_err(invalid)?;
+                if decoder.get_palette().is_some() {
+                    // PIL gives the palette indices, not the colours.
+                    decoder.set_indexed_color(true);
+                }
+                DynamicImage::from_decoder(decoder)
+                    .map(from_dynamic)
+                    .map_err(invalid)
             }
-            DynamicImage::from_decoder(decoder)
-                .map(from_dynamic)
-                .map_err(invalid)
-        }
+        },
         [0xff, 0xd8, ..] => {
             let mut reader = ImageReader::with_format(file, ImageFormat::Jpeg);
             reader.no_limits();

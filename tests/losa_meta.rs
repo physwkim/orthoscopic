@@ -132,7 +132,16 @@ fn find_file_matches() {
     let names =
         |list: &[&str]| -> Vec<String> { list.iter().map(|n| format!("{dir}/{n}")).collect() };
     // What discorpy returns for the same pattern.
-    let bmp = ["gray.bmp", "pal.bmp", "rgb.bmp", "saved.bmp"];
+    let bmp = [
+        "bit.bmp",
+        "bit_inv.bmp",
+        "gray.bmp",
+        "pal.bmp",
+        "pal4.bmp",
+        "pal4_top.bmp",
+        "rgb.bmp",
+        "saved.bmp",
+    ];
     assert_eq!(found("*.bmp").unwrap(), names(&bmp));
     let gray = ["gray16.png", "gray2.png", "gray4.png", "gray8.png"];
     assert_eq!(found("gray[0-9]*.png").unwrap(), names(&gray));

@@ -72,7 +72,7 @@ fn load_image_png_tiff_bmp_identical() {
         }
         count += 1;
     }
-    assert_eq!(count, 20);
+    assert_eq!(count, 24);
 }
 
 /// The JPEG decoder is not PIL's libjpeg: the limits are the differences

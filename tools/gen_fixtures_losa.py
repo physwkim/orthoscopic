@@ -94,6 +94,27 @@ def images():
     Image.fromarray(g8).save(OUT / "gray.bmp")
     Image.fromarray(rgb).save(OUT / "rgb.bmp")
     pal.save(OUT / "pal.bmp")
+    # Several pixels to the byte: PIL writes 1 bit, the rest is hand-made.
+    Image.fromarray(g8 > 100).save(OUT / "bit.bmp")
+    for name, bits, flip in (("bit_inv", 1, 1), ("pal4", 4, 1),
+                             ("pal4_top", 4, -1)):
+        idx = (np.arange(h * w).reshape(h, w) * 7 // 3) % (1 << bits)
+        colours = [(255 - 60 * i % 256, 17 * i % 256, 90 * i % 256)
+                   for i in range(1 << bits)]
+        stride = (bits * w + 31) // 32 * 4
+        rows = b""
+        for line in idx[::-flip]:
+            packed = np.zeros(stride, dtype=np.uint8)
+            for x, v in enumerate(line):
+                packed[x * bits // 8] |= int(v) << (8 - bits - x * bits % 8)
+            rows += packed.tobytes()
+        table = b"".join(bytes((b, g, r, 0)) for r, g, b in colours)
+        offset = 14 + 40 + len(table)
+        info = struct.pack("<IiiHHIIiiII", 40, w, h * flip, 1, bits, 0,
+                           len(rows), 2835, 2835, len(colours), 0)
+        (OUT / f"{name}.bmp").write_bytes(
+            b"BM" + struct.pack("<IHHI", offset + len(rows), 0, 0, offset)
+            + info + table + rows)
 
     Image.fromarray(smooth).save(OUT / "gray.jpg")
     Image.fromarray(smooth_rgb).save(OUT / "rgb.jpg")
