@@ -178,6 +178,77 @@ def morph():
         save(f"morph_holes_{name}_filled", ndi.binary_fill_holes(mat), np.bool_)
 
 
+def sample_points(rng, shape, count):
+    """Coordinates inside, outside and exactly on the samples and edges."""
+    h, w = shape
+    ys = rng.uniform(-1.5 * h, 2.5 * h, count)
+    xs = rng.uniform(-1.5 * w, 2.5 * w, count)
+    inside = count // 2
+    ys[:inside] = rng.uniform(0, h - 1, inside)
+    xs[:inside] = rng.uniform(0, w - 1, inside)
+    special_y = [0, h - 1, 0, h - 1, -0.5, h - 0.5, 2, 2.5, -1, h, -1e-16, h - 1 + 1e-9]
+    special_x = [0, w - 1, w - 1, 0, 3, 3, -0.5, w - 0.5, -1, w, 1, 1]
+    return np.concatenate([special_y, ys]), np.concatenate([special_x, xs])
+
+
+MODES = ("reflect", "nearest", "constant", "mirror", "wrap")
+
+
+# --- map_coordinates
+@family
+def map_coordinates():
+    rng = np.random.default_rng(41)
+    for name, shape in (("grid", (37, 52)), ("small", (3, 4)), ("row", (1, 9))):
+        mat = grey(42, shape)
+        ys, xs = sample_points(rng, shape, 400)
+        save(f"interp_{name}_mat", mat, np.float32)
+        save(f"interp_{name}_ys", ys, np.float64)
+        save(f"interp_{name}_xs", xs, np.float64)
+        for order in range(6):
+            for mode in MODES:
+                out = ndi.map_coordinates(mat, (ys, xs), order=order, mode=mode)
+                save(f"interp_{name}_o{order}_{mode}", out, np.float32)
+    # discorpy.post.unwarp_image_backward: float32 coordinates clipped to the
+    # image, one per output pixel.
+    mat = grey(43, (40, 48))
+    height, width = mat.shape
+    xcenter, ycenter = 22.3, 18.6
+    list_fact = [1.0, -4.0e-3, 9.0e-5]
+    xu, yu = np.meshgrid(np.arange(width) - xcenter, np.arange(height) - ycenter)
+    ru = np.sqrt(xu ** 2 + yu ** 2)
+    fact = np.sum(np.asarray([f * ru ** i for i, f in enumerate(list_fact)]), axis=0)
+    xd = np.float32(np.clip(xcenter + fact * xu, 0, width - 1))
+    yd = np.float32(np.clip(ycenter + fact * yu, 0, height - 1))
+    indices = np.reshape(yd, (-1, 1)), np.reshape(xd, (-1, 1))
+    save("interp_unwarp_mat", mat, np.float32)
+    save("interp_unwarp_ys", yd.ravel(), np.float64)
+    save("interp_unwarp_xs", xd.ravel(), np.float64)
+    for order, mode in ((1, "reflect"), (3, "reflect"), (3, "nearest")):
+        out = ndi.map_coordinates(mat, indices, order=order, mode=mode)
+        save(f"interp_unwarp_o{order}_{mode}", out.ravel(), np.float32)
+
+
+# --- zoom, rotate
+@family
+def zoom_rotate():
+    rng = np.random.default_rng(51)
+    for name, length, size in (("down64", 64 * 48, 64), ("down45", 31 * 45, 45),
+                               ("up", 10, 25), ("same", 7, 7), ("odd", 33, 12)):
+        data = np.sort(rng.gamma(2.0, 50.0, length))
+        factor = 1.0 * size / len(data)
+        save(f"zoom_{name}_in", data, np.float64)
+        save(f"zoom_{name}_factor", [factor], np.float64)
+        save(f"zoom_{name}_out", ndi.zoom(data, factor, mode="nearest"), np.float64)
+    y, x = np.ogrid[:40, :56]
+    mask = np.float32((y > 0.02 * (x - 28) ** 2 + 4) & (y < 36) & (x > 5) & (x < 50))
+    cases = {"mask": mask, "grey": grey(52, (33, 33)), "tall": grey(53, (45, 18))}
+    for name, mat in cases.items():
+        save(f"rotate_{name}_in", mat, np.float32)
+        for tag, angle in (("p90", 90.0), ("m17p5", -17.5), ("p30", 30.0), ("p180", 180.0),
+                           ("p45", 45.0), ("m270", -270.0), ("p3", 3.0)):
+            save(f"rotate_{name}_{tag}", ndi.rotate(mat, angle, reshape=False), np.float32)
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     for func in FAMILIES:
