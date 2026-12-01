@@ -100,7 +100,6 @@ def processing():
 def loadersaver():
     # test_load_image, test_save_image, test_save_hdf_file
     save("losa_image", np.random.rand(64, 64), np.float32)
-    losa.save_image(str(OUT / "losa_rgb.png"), np.ones((64, 64, 3), dtype=np.uint8))
 
     # test_get_hdf_information
     with h5py.File(OUT / "losa_info.hdf", "w") as ifile:
