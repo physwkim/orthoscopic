@@ -192,6 +192,23 @@ def sample_points(rng, shape, count):
 
 
 MODES = ("reflect", "nearest", "constant", "mirror", "wrap")
+GRID_MODES = ("grid-wrap", "grid-constant")
+
+
+def grid_mode_points(rng, shape, count):
+    """Every integer and half-integer from four periods below to five above,
+    the edges of the image and of its period, and random points as far out."""
+    def axis(n):
+        steps = np.arange(-8 * n, 10 * n + 1) / 2.0
+        edges = [0, n - 1, -1, n, -0.5, n - 0.5, -1e-9, n - 1 + 1e-9, -1 - 1e-9, n - 1e-9,
+                 -0.25, n - 0.75, -n, 2 * n - 1, -n - 0.25, 2 * n - 0.75]
+        return np.concatenate([steps, edges, rng.uniform(-4.5 * n, 5.5 * n, count),
+                               rng.uniform(0, n - 1, count)])
+    ys, xs = axis(shape[0]), axis(shape[1])
+    # Pair each special value of one axis with inside and outside values of
+    # the other.
+    size = max(len(ys), len(xs))
+    return rng.permutation(np.resize(ys, size)), np.resize(xs, size)
 
 
 # --- map_coordinates
@@ -206,6 +223,9 @@ def map_coordinates():
         save(f"interp_{name}_xs", xs, np.float64)
         for order in range(6):
             for mode in MODES:
+                out = ndi.map_coordinates(mat, (ys, xs), order=order, mode=mode)
+                save(f"interp_{name}_o{order}_{mode}", out, np.float32)
+            for mode in GRID_MODES:
                 out = ndi.map_coordinates(mat, (ys, xs), order=order, mode=mode)
                 save(f"interp_{name}_o{order}_{mode}", out, np.float32)
     # discorpy.post.unwarp_image_backward: float32 coordinates clipped to the
@@ -226,6 +246,21 @@ def map_coordinates():
     for order, mode in ((1, "reflect"), (3, "reflect"), (3, "nearest")):
         out = ndi.map_coordinates(mat, indices, order=order, mode=mode)
         save(f"interp_unwarp_o{order}_{mode}", out.ravel(), np.float32)
+    # grid-wrap and grid-constant, in both dtypes; a generator of its own so
+    # the arrays above do not move.
+    rng = np.random.default_rng(44)
+    for name, shape in (("odd", (5, 7)), ("even", (6, 8))):
+        mat32 = grey(45, shape)
+        mat64 = np.float64(mat32) + 1e-3 * rng.random(shape)
+        ys, xs = grid_mode_points(rng, shape, 150)
+        save(f"interp_gm_{name}_ys", ys, np.float64)
+        save(f"interp_gm_{name}_xs", xs, np.float64)
+        for tag, mat in (("f32", mat32), ("f64", mat64)):
+            save(f"interp_gm_{name}_mat_{tag}", mat, mat.dtype)
+            for order in range(6):
+                for mode in GRID_MODES:
+                    out = ndi.map_coordinates(mat, (ys, xs), order=order, mode=mode)
+                    save(f"interp_gm_{name}_o{order}_{mode}_{tag}", out, mat.dtype)
 
 
 # --- zoom, rotate

@@ -19,10 +19,16 @@ pub enum Mode {
     Mirror,
     /// scipy's legacy `wrap`: period `len - 1`, not `len`.
     Wrap,
+    /// `a b c d | a b c d | a b c d`, period `len`.
+    GridWrap,
+    /// Zero outside the input, and interpolated towards it: a sample less
+    /// than one spline support outside the edge is not yet zero.
+    GridConstant,
 }
 
-/// scipy pads by this much before prefiltering in `nearest` mode, which has
-/// no exact boundary condition for the spline filter.
+/// scipy pads by this much before prefiltering in `nearest` and
+/// `grid-constant` modes, which have no exact boundary condition for the
+/// spline filter.
 const NPAD: usize = 12;
 
 const MAX_ORDER: usize = 5;
@@ -66,8 +72,17 @@ fn map_coordinate(mut x: f64, len: usize, mode: Mode) -> f64 {
                     x += sz * ((-x / sz).trunc() + 1.0);
                 }
             }
+            Mode::GridWrap => {
+                if len <= 1 {
+                    x = 0.0;
+                } else {
+                    // Lands in `(-1, len - 1]`, so `-1` stays free as the
+                    // constant marker.
+                    x += n * ((-(x + 1.0) / n).trunc() + 1.0);
+                }
+            }
             Mode::Nearest => x = 0.0,
-            Mode::Constant => x = -1.0,
+            Mode::Constant | Mode::GridConstant => x = -1.0,
         }
     } else if x > n - 1.0 {
         match mode {
@@ -101,8 +116,15 @@ fn map_coordinate(mut x: f64, len: usize, mode: Mode) -> f64 {
                     x -= sz * (x / sz).trunc();
                 }
             }
+            Mode::GridWrap => {
+                if len <= 1 {
+                    x = 0.0;
+                } else {
+                    x -= n * (x / n).trunc();
+                }
+            }
             Mode::Nearest => x = n - 1.0,
-            Mode::Constant => x = -1.0,
+            Mode::Constant | Mode::GridConstant => x = -1.0,
         }
     }
     x
@@ -181,48 +203,86 @@ fn filter_poles(order: usize) -> &'static [f64] {
     }
 }
 
+/// Boundary condition of the spline prefilter.
+#[derive(Clone, Copy)]
+enum Boundary {
+    Mirror,
+    Reflect,
+    Periodic,
+}
+
+impl Boundary {
+    /// `grid-constant` is filtered as mirror, on an input zero-padded far
+    /// enough that the boundary no longer matters.
+    fn of(mode: Mode) -> Self {
+        match mode {
+            Mode::Nearest | Mode::Reflect => Self::Reflect,
+            Mode::GridWrap => Self::Periodic,
+            Mode::Constant | Mode::Mirror | Mode::Wrap | Mode::GridConstant => Self::Mirror,
+        }
+    }
+}
+
 /// `apply_filter`: in-place B-spline prefilter of one line.
 fn spline_filter_line(c: &mut [f64], poles: &[f64], mode: Mode) {
     let n = c.len();
     if n <= 1 {
         return;
     }
-    let reflect = matches!(mode, Mode::Nearest | Mode::Reflect);
+    let boundary = Boundary::of(mode);
     let gain: f64 = poles.iter().map(|&z| (1.0 - z) * (1.0 - 1.0 / z)).product();
     for v in c.iter_mut() {
         *v *= gain;
     }
     for &z in poles {
         // Causal initialisation.
-        if reflect {
-            let z_n = z.powf(n as f64);
-            let c0 = c[0];
-            let mut z_i = z;
-            c[0] += z_n * c[n - 1];
-            for i in 1..n {
-                c[0] += z_i * (c[i] + z_n * c[n - 1 - i]);
-                z_i *= z;
+        match boundary {
+            Boundary::Reflect => {
+                let z_n = z.powf(n as f64);
+                let c0 = c[0];
+                let mut z_i = z;
+                c[0] += z_n * c[n - 1];
+                for i in 1..n {
+                    c[0] += z_i * (c[i] + z_n * c[n - 1 - i]);
+                    z_i *= z;
+                }
+                c[0] *= z / (1.0 - z_n * z_n);
+                c[0] += c0;
             }
-            c[0] *= z / (1.0 - z_n * z_n);
-            c[0] += c0;
-        } else {
-            let z_n_1 = z.powf((n - 1) as f64);
-            let mut z_i = z;
-            c[0] += z_n_1 * c[n - 1];
-            for i in 1..n - 1 {
-                c[0] += z_i * (c[i] + z_n_1 * c[n - 1 - i]);
-                z_i *= z;
+            Boundary::Mirror => {
+                let z_n_1 = z.powf((n - 1) as f64);
+                let mut z_i = z;
+                c[0] += z_n_1 * c[n - 1];
+                for i in 1..n - 1 {
+                    c[0] += z_i * (c[i] + z_n_1 * c[n - 1 - i]);
+                    z_i *= z;
+                }
+                c[0] /= 1.0 - z_n_1 * z_n_1;
             }
-            c[0] /= 1.0 - z_n_1 * z_n_1;
+            Boundary::Periodic => {
+                let mut z_i = z;
+                for i in 1..n {
+                    c[0] += z_i * c[n - i];
+                    z_i *= z;
+                }
+                c[0] /= 1.0 - z_i;
+            }
         }
         for i in 1..n {
             c[i] += z * c[i - 1];
         }
         // Anticausal initialisation.
-        if reflect {
-            c[n - 1] *= z / (z - 1.0);
-        } else {
-            c[n - 1] = (z * c[n - 2] + c[n - 1]) * z / (z * z - 1.0);
+        match boundary {
+            Boundary::Reflect => c[n - 1] *= z / (z - 1.0),
+            Boundary::Mirror => c[n - 1] = (z * c[n - 2] + c[n - 1]) * z / (z * z - 1.0),
+            Boundary::Periodic => {
+                let mut z_i = z;
+                for i in 0..n - 1 {
+                    c[n - 1] += z_i * c[i];
+                    z_i *= z;
+                }
+                c[n - 1] *= z / (z_i - 1.0);
+            }
         }
         for i in (0..n - 1).rev() {
             c[i] = z * (c[i + 1] - c[i]);
@@ -230,10 +290,14 @@ fn spline_filter_line(c: &mut [f64], poles: &[f64], mode: Mode) {
     }
 }
 
-/// Support of one output sample along one axis.
+/// Support of one output sample along one axis: taps `lo..hi` of the
+/// `order + 1`. The others lie outside the input in `grid-constant` mode,
+/// where they contribute zero.
 struct Taps {
     idx: [usize; MAX_ORDER + 1],
     w: [f64; MAX_ORDER + 1],
+    lo: usize,
+    hi: usize,
 }
 
 /// Support and weights at coordinate `x` of an axis of length `len` (which
@@ -241,10 +305,18 @@ struct Taps {
 #[inline]
 fn taps(x: f64, len: usize, order: usize, mode: Mode, npad: usize) -> Option<Taps> {
     let mut cc = x + npad as f64;
-    if mode != Mode::Nearest {
-        cc = map_coordinate(cc, len, mode);
-        if cc.is_nan() || cc <= -1.0 {
-            return None;
+    match mode {
+        Mode::Nearest => {}
+        Mode::GridConstant => {
+            if cc.is_nan() {
+                return None;
+            }
+        }
+        _ => {
+            cc = map_coordinate(cc, len, mode);
+            if cc.is_nan() || cc <= -1.0 {
+                return None;
+            }
         }
     }
     let base = if order & 1 == 1 {
@@ -257,8 +329,21 @@ fn taps(x: f64, len: usize, order: usize, mode: Mode, npad: usize) -> Option<Tap
     let mut t = Taps {
         idx: [0; MAX_ORDER + 1],
         w: [1.0; MAX_ORDER + 1],
+        lo: 0,
+        hi: order + 1,
     };
-    if start < 0 || start + order as i64 >= len as i64 {
+    if mode == Mode::GridConstant {
+        let lo = start.max(0);
+        let hi = (start + order as i64 + 1).min(len as i64);
+        if lo >= hi {
+            return None;
+        }
+        t.lo = (lo - start) as usize;
+        t.hi = (hi - start) as usize;
+        for l in t.lo..t.hi {
+            t.idx[l] = (start + l as i64) as usize;
+        }
+    } else if start < 0 || start + order as i64 >= len as i64 {
         let sm = spline_mode(mode);
         for (l, idx) in t.idx[..=order].iter_mut().enumerate() {
             *idx = map_coordinate((start + l as i64) as f64, len, sm) as usize;
@@ -295,9 +380,9 @@ impl<T: Sample> Grid<'_, T> {
             return 0.0;
         };
         let mut t = 0.0;
-        for (&i, &wy) in ty.idx[..=order].iter().zip(&ty.w) {
+        for (&i, &wy) in ty.idx[ty.lo..ty.hi].iter().zip(&ty.w[ty.lo..ty.hi]) {
             let row = &self.data[i * self.cols..(i + 1) * self.cols];
-            for (&j, &wx) in tx.idx[..=order].iter().zip(&tx.w) {
+            for (&j, &wx) in tx.idx[tx.lo..tx.hi].iter().zip(&tx.w[tx.lo..tx.hi]) {
                 let c = row[j].to_f64();
                 t += if order > 0 { c * wy * wx } else { c };
             }
@@ -307,13 +392,17 @@ impl<T: Sample> Grid<'_, T> {
 }
 
 /// Prefiltered coefficients of `input` in double precision, padded by the
-/// returned amount when the mode needs it.
+/// returned amount when the mode needs it: with the edge sample for
+/// `nearest`, with zeros for `grid-constant`.
 fn spline_coefficients<T: Sample>(
     input: ArrayView2<T>,
     order: usize,
     mode: Mode,
 ) -> (Vec<f64>, usize, usize, usize) {
-    let npad = if mode == Mode::Nearest { NPAD } else { 0 };
+    let npad = match mode {
+        Mode::Nearest | Mode::GridConstant => NPAD,
+        _ => 0,
+    };
     let (h, w) = input.dim();
     let (rows, cols) = (h + 2 * npad, w + 2 * npad);
     let mut data = Vec::with_capacity(rows * cols);
@@ -321,7 +410,12 @@ fn spline_coefficients<T: Sample>(
         let sr = r.saturating_sub(npad).min(h - 1);
         for c in 0..cols {
             let sc = c.saturating_sub(npad).min(w - 1);
-            data.push(input[[sr, sc]].to_f64());
+            let outside = (r, c) != (sr + npad, sc + npad);
+            data.push(if outside && mode == Mode::GridConstant {
+                0.0
+            } else {
+                input[[sr, sc]].to_f64()
+            });
         }
     }
     let poles = filter_poles(order);

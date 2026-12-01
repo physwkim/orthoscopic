@@ -7,12 +7,19 @@ use ndarray::{Array, Array1, Array2, Dimension};
 use ndarray_npy::{read_npy, ReadNpyExt};
 use orthoscopic::ndi::{self, Mode};
 
-const MODES: [(&str, Mode); 5] = [
+const GRID_MODES: [(&str, Mode); 2] = [
+    ("grid-wrap", Mode::GridWrap),
+    ("grid-constant", Mode::GridConstant),
+];
+
+const MODES: [(&str, Mode); 7] = [
     ("reflect", Mode::Reflect),
     ("nearest", Mode::Nearest),
     ("constant", Mode::Constant),
     ("mirror", Mode::Mirror),
     ("wrap", Mode::Wrap),
+    GRID_MODES[0],
+    GRID_MODES[1],
 ];
 
 fn load<A: ReadNpyExt>(name: &str) -> A {
@@ -86,6 +93,52 @@ fn map_coordinates_small() {
 #[test]
 fn map_coordinates_row() {
     all_orders_and_modes("row");
+}
+
+/// The grid modes in one dtype, on coordinates up to five periods outside
+/// and on every integer and half-integer on the way.
+fn grid_modes<T>(name: &str, dtype: &str)
+where
+    T: ndi::Sample + Into<f64>,
+    Array2<T>: ReadNpyExt,
+    Array1<T>: ReadNpyExt,
+{
+    let mat: Array2<T> = load(&format!("interp_gm_{name}_mat_{dtype}"));
+    let ys: Array1<f64> = load(&format!("interp_gm_{name}_ys"));
+    let xs: Array1<f64> = load(&format!("interp_gm_{name}_xs"));
+    let (ys, xs) = (ys.to_vec(), xs.to_vec());
+    let mut failures = Vec::new();
+    for (tag, mode) in GRID_MODES {
+        let mut max_diff = 0.0f64;
+        for order in 0..=5 {
+            let got = ndi::map_coordinates(mat.view(), &ys, &xs, order, mode).unwrap();
+            let got = Array1::from_vec(got);
+            let want: Array1<T> = load(&format!("interp_gm_{name}_o{order}_{tag}_{dtype}"));
+            for (&g, &w) in got.iter().zip(&want) {
+                max_diff = max_diff.max((g.into() - w.into()).abs());
+            }
+            if let Some((i, msg)) = worst(&got, &want) {
+                failures.push(format!(
+                    "order {order} {tag}: {msg} at y={} x={}",
+                    ys[i], xs[i]
+                ));
+            }
+        }
+        println!("{name} {dtype} {tag}: max |difference| {max_diff:e}");
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn map_coordinates_grid_modes_odd() {
+    grid_modes::<f32>("odd", "f32");
+    grid_modes::<f64>("odd", "f64");
+}
+
+#[test]
+fn map_coordinates_grid_modes_even() {
+    grid_modes::<f32>("even", "f32");
+    grid_modes::<f64>("even", "f64");
 }
 
 /// discorpy's unwarping call: one clipped coordinate per output pixel.
