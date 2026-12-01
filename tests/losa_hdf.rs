@@ -246,3 +246,13 @@ fn open_hdf_stream_matches() {
     );
     assert!(refused.is_err());
 }
+
+/// h5py's `create_group` raises for these.
+#[test]
+fn save_hdf_file_needs_a_group_name() {
+    let dir = written("hdf_no_group");
+    let mat = Array2::<f32>::zeros((2, 2));
+    for key in ["", "/", "//"] {
+        assert!(losa::save_hdf_file(dir.join("d.hdf"), mat.view(), key, true).is_err());
+    }
+}

@@ -400,6 +400,10 @@ pub fn save_hdf_file<D: Dimension>(
     key_path: &str,
     overwrite: bool,
 ) -> Result<PathBuf> {
+    // h5py refuses to create the root group or one without a name.
+    if key_path.split('/').all(str::is_empty) {
+        return Err(invalid(format!("not a group name: {key_path:?}")));
+    }
     let (path, file) = create(file_path.as_ref(), overwrite)?;
     let data = create_dataset::<f32>(
         &file,
