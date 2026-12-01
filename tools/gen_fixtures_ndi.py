@@ -249,7 +249,8 @@ def zoom_rotate():
             save(f"rotate_{name}_{tag}", ndi.rotate(mat, angle, reshape=False), np.float32)
 
 
-PAD_MODES = ("constant", "edge", "reflect", "symmetric", "mean", "linear_ramp")
+PAD_MODES = ("constant", "edge", "reflect", "symmetric", "mean", "linear_ramp",
+             "wrap", "maximum", "minimum", "median")
 
 
 # --- np.pad, np.gradient, fft2, ifft2

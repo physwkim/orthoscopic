@@ -26,6 +26,14 @@ pub enum PadMode {
     Mean,
     /// A ramp from the edge value down to 0 one step past the pad.
     LinearRamp,
+    /// `b c d | a b c d | a b c`
+    Wrap,
+    /// The maximum of the axis being padded.
+    Maximum,
+    /// The minimum of the axis being padded.
+    Minimum,
+    /// The median of the axis being padded.
+    Median,
 }
 
 /// Source index for the modes that only copy samples; `None` for the others.
@@ -41,6 +49,7 @@ fn pad_source(i: isize, n: usize, mode: PadMode) -> Option<usize> {
                 2 * n - 1 - m
             }
         }
+        PadMode::Wrap => i.rem_euclid(n),
         // numpy pads a length-1 axis with its only sample.
         PadMode::Reflect if n == 1 => 0,
         PadMode::Reflect => {
@@ -51,7 +60,12 @@ fn pad_source(i: isize, n: usize, mode: PadMode) -> Option<usize> {
                 2 * n - 2 - m
             }
         }
-        PadMode::Constant | PadMode::Mean | PadMode::LinearRamp => return None,
+        PadMode::Constant
+        | PadMode::Mean
+        | PadMode::LinearRamp
+        | PadMode::Maximum
+        | PadMode::Minimum
+        | PadMode::Median => return None,
     };
     Some(j as usize)
 }
@@ -64,6 +78,23 @@ fn ramp<T: Sample>(k: usize, num: usize, edge: T, zero_step: bool) -> T {
         k / num * edge
     } else {
         k * (edge / num)
+    }
+}
+
+/// `np.max`, `np.min` or `np.median` of a non-empty line; a NaN in it is
+/// the result.
+fn statistic<T: Sample>(data: &[T], mode: PadMode) -> T {
+    if let Some(&nan) = data.iter().find(|v| v.is_nan()) {
+        return nan;
+    }
+    let mut sorted = data.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = sorted.len();
+    match mode {
+        PadMode::Maximum => sorted[n - 1],
+        PadMode::Minimum => sorted[0],
+        _ if n % 2 == 1 => sorted[n / 2],
+        _ => (sorted[n / 2 - 1] + sorted[n / 2]) / T::from_f64(2.0),
     }
 }
 
@@ -94,6 +125,13 @@ fn fill_lines<T: Sample>(
                 let mean = sum / T::from_f64(n as f64);
                 line[..before].fill(mean);
                 line[before + n..].fill(mean);
+            }
+        }
+        PadMode::Maximum | PadMode::Minimum | PadMode::Median => {
+            for line in lines {
+                let stat = statistic(&line[before..before + n], mode);
+                line[..before].fill(stat);
+                line[before + n..].fill(stat);
             }
         }
         PadMode::LinearRamp => {

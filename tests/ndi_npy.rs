@@ -157,3 +157,23 @@ fn fft_odd() {
 fn fft_prime() {
     fft("prime");
 }
+
+#[test]
+fn pad_wrap() {
+    pad("wrap", PadMode::Wrap);
+}
+
+#[test]
+fn pad_maximum() {
+    pad("maximum", PadMode::Maximum);
+}
+
+#[test]
+fn pad_minimum() {
+    pad("minimum", PadMode::Minimum);
+}
+
+#[test]
+fn pad_median() {
+    pad("median", PadMode::Median);
+}
