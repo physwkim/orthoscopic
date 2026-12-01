@@ -28,3 +28,7 @@ ndarray-npy = "0.9"
 default = ["io"]
 # `losa`: image, HDF5 and coefficient-file I/O.
 io = ["dep:image", "dep:png", "dep:tiff", "dep:rust-hdf5", "dep:serde_json"]
+
+[[example]]
+name = "dot_pattern"
+required-features = ["io"]
