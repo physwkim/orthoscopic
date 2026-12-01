@@ -141,6 +141,43 @@ def filters():
         save(f"filters_{name}_line_gauss0p7", ndi.gaussian_filter1d(data, 0.7), np.float64)
 
 
+def disk(size):
+    """discorpy.util.utility.make_circle_mask(size, 1.0)."""
+    radius = size // 2
+    y, x = np.ogrid[-radius:size - radius, -radius:size - radius]
+    return np.float32(x * x + y * y <= radius * radius)
+
+
+# --- binary_dilation, binary_fill_holes
+@family
+def morph():
+    seeds = np.zeros((30, 41), np.float32)
+    seeds[4:27:9, 5:38:8] = 1
+    seeds[0, 0] = seeds[29, 40] = seeds[0, 20] = seeds[15, 40] = 1
+    lshape = np.float32([[1, 0, 0, 0], [1, 0, 0, 0], [1, 1, 1, 0]])
+    save("morph_seeds", seeds, np.float32)
+    for name, structure in (("disk5", disk(5)), ("disk4", disk(4)), ("disk7", disk(7)),
+                            ("lshape", lshape)):
+        save(f"morph_structure_{name}", structure, np.float32)
+        save(f"morph_dilated_{name}",
+             ndi.binary_dilation(seeds, iterations=1, structure=structure), np.bool_)
+    rings = np.zeros((36, 50), np.float32)
+    y, x = np.ogrid[:36, :50]
+    for cy, cx, r_out, r_in in ((10, 10, 7, 4), (24, 30, 10, 7), (24, 30, 4, 2),
+                                (2, 44, 6, 3), (33, 3, 6, 4)):
+        r2 = (y - cy) ** 2 + (x - cx) ** 2
+        rings[(r2 <= r_out ** 2) & (r2 >= r_in ** 2)] = 1
+    rings[10, 3:7] = 0  # opens the first ring
+    rings[6:9, 20:23] = 1
+    rings[7, 21] = 0  # a hole closed only diagonally stays a hole
+    rings[13, 40], rings[14, 41], rings[13, 42], rings[12, 41] = 1, 1, 1, 1
+    cases = {name: make() for name, make in BINARY.items()}
+    cases["rings"] = rings
+    for name, mat in cases.items():
+        save(f"morph_holes_{name}_mat", mat, np.float32)
+        save(f"morph_holes_{name}_filled", ndi.binary_fill_holes(mat), np.bool_)
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     for func in FAMILIES:
