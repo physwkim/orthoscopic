@@ -69,7 +69,13 @@ pub fn load_metadata_txt(file_path: impl AsRef<Path>) -> Result<(f64, f64, Vec<f
     let path = get_path(file_path.as_ref(), true)?;
     let text = std::fs::read_to_string(&path).map_err(invalid)?;
     let mut list_data = Vec::new();
-    for line in text.lines() {
+    // The boundaries of Python's `str.splitlines`.
+    let breaks = [
+        '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+    let text = text.replace("\r\n", "\n");
+    let text = text.strip_suffix(breaks).unwrap_or(&text);
+    for line in text.split(breaks) {
         let word = line
             .split_whitespace()
             .last()

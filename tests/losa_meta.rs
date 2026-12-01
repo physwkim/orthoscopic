@@ -154,3 +154,20 @@ fn find_file_matches() {
     let windows = format!("{dir}\\coef.txt");
     assert_eq!(losa::find_file(&windows).unwrap(), names(&["coef.txt"]));
 }
+
+/// Python reads with universal newlines and `str.splitlines`.
+#[test]
+fn load_metadata_txt_line_breaks() {
+    let dir = scratch("meta_breaks");
+    let path = dir.join("coef.txt");
+    for text in [
+        "xcenter = 1.5\rycenter = 2.5\rfactor0 = 1.0\r",
+        "xcenter = 1.5\r\nycenter = 2.5\r\nfactor0 = 1.0",
+        "xcenter = 1.5\nycenter = 2.5\x0cfactor0 = 1.0\n",
+        "xcenter = 1.5\u{2028}ycenter = 2.5\u{85}factor0 = 1.0\x1c",
+    ] {
+        std::fs::write(&path, text).unwrap();
+        let got = losa::load_metadata_txt(&path).unwrap();
+        assert_eq!(got, (1.5, 2.5, vec![1.0]), "{text:?}");
+    }
+}
