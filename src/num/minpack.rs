@@ -52,6 +52,33 @@ pub(super) fn enorm(x: &[f64]) -> f64 {
     }
 }
 
+/// `fdjac1` (dense) and `fdjac2`: forward-difference Jacobian of the
+/// `fvec.len()` functions at `x`, with scipy's default `epsfcn` (machine
+/// epsilon, so the relative step is `sqrt(EPSMCH)`).
+pub(super) fn fdjac<F: FnMut(&[f64], &mut [f64])>(
+    f: &mut F,
+    x: &mut [f64],
+    fvec: &[f64],
+    fjac: &mut [f64],
+) {
+    let m = fvec.len();
+    let eps = f64::EPSILON.max(EPSMCH).sqrt();
+    let mut wa = vec![0.0; m];
+    for j in 0..x.len() {
+        let temp = x[j];
+        let mut h = eps * temp.abs();
+        if h == 0.0 {
+            h = eps;
+        }
+        x[j] = temp + h;
+        f(x, &mut wa);
+        x[j] = temp;
+        for i in 0..m {
+            fjac[i + j * m] = (wa[i] - fvec[i]) / h;
+        }
+    }
+}
+
 /// `qrfac`: Householder QR of the `m x n` matrix `a`, in place. The strict
 /// upper triangle of R ends up in `a`, its diagonal in `rdiag`, the
 /// Householder vectors in the lower trapezoid, the input column norms in

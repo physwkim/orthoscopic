@@ -1,7 +1,7 @@
 //! `scipy.optimize.fsolve` with its defaults: MINPACK `hybrd` (Powell's
 //! hybrid method) over a forward-difference Jacobian.
 
-use super::minpack::{enorm, qrfac, EPSMCH, GIANT};
+use super::minpack::{enorm, fdjac, qrfac, EPSMCH, GIANT};
 use crate::{Error, Result};
 
 /// MINPACK `info` on return from `hybrd`.
@@ -26,32 +26,6 @@ pub struct Root {
     pub fvec: Vec<f64>,
     pub nfev: usize,
     pub status: FsolveStatus,
-}
-
-/// `fdjac1` for a dense Jacobian (`ml = mu = n - 1`).
-fn fdjac1<F: FnMut(&[f64], &mut [f64])>(
-    f: &mut F,
-    x: &mut [f64],
-    fvec: &[f64],
-    fjac: &mut [f64],
-    epsfcn: f64,
-) {
-    let n = x.len();
-    let eps = epsfcn.max(EPSMCH).sqrt();
-    let mut wa1 = vec![0.0; n];
-    for j in 0..n {
-        let temp = x[j];
-        let mut h = eps * temp.abs();
-        if h == 0.0 {
-            h = eps;
-        }
-        x[j] = temp + h;
-        f(x, &mut wa1);
-        x[j] = temp;
-        for i in 0..n {
-            fjac[i + j * n] = (wa1[i] - fvec[i]) / h;
-        }
-    }
 }
 
 /// `qform` for a square matrix: expands the Householder vectors `qrfac`
@@ -289,7 +263,6 @@ pub fn fsolve<F: FnMut(&[f64], &mut [f64])>(mut f: F, x0: &[f64]) -> Result<Root
         return Err(Error::InvalidParam("fsolve: x0 is empty".into()));
     }
     let maxfev = 200 * (n + 1);
-    let epsfcn = f64::EPSILON;
 
     let mut x = x0.to_vec();
     let mut fvec = vec![0.0; n];
@@ -310,7 +283,7 @@ pub fn fsolve<F: FnMut(&[f64], &mut [f64])>(mut f: F, x0: &[f64]) -> Result<Root
 
     let status = 'outer: loop {
         let mut jeval = true;
-        fdjac1(&mut f, &mut x, &fvec, &mut fjac, epsfcn);
+        fdjac(&mut f, &mut x, &fvec, &mut fjac);
         nfev += n;
         // wa1: diagonal of R, wa2: column norms of the Jacobian.
         qrfac(n, n, &mut fjac, None, &mut wa1, &mut wa2);

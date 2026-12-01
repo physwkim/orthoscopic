@@ -4,6 +4,7 @@
 
 Reference versions: numpy 1.26, scipy 1.13.
 """
+import math
 import warnings
 from fractions import Fraction
 from pathlib import Path
@@ -243,6 +244,63 @@ def gen_fsolve(rng):
     save("fsolve_out", out)
 
 
+def _gauss(x, a, b, c, d):
+    # prep.linepattern.__gauss_function (name-mangled, so repeated here).
+    return a * np.exp(-np.power((x - c) / (2 * b ** 2), 2)) + d
+
+
+def _gauss_products(x, a, b, c, d):
+    # The same model in operations a port can repeat bit for bit: libm's exp
+    # and explicit products. numpy's vectorised exp and its scalar `b ** 2`
+    # (libm pow) each differ from these in the last bit now and then.
+    out = []
+    for xi in x.astype(float):
+        t = (xi - c) / (2 * (b * b))
+        out.append(a * math.exp(-(t * t)) + d)
+    return np.array(out)
+
+
+def gen_curve_fit(rng):
+    # prep.linepattern._get_gauss_peak_fit on windows shaped as
+    # select_good_peaks cuts them: up to 2 * radius + 1 points, shifted to
+    # zero minimum and scaled by the standard deviation.
+    width = 23
+    data, out, out_products = [], [], []
+    for k in range(100):
+        npoint = width if k % 4 else int(rng.integers(5, width))
+        pos = np.arange(npoint) - npoint // 2
+        if k < 70:
+            sub = rng.uniform(0.5, 5.0) * np.exp(
+                -((pos - rng.normal(0, 1.5)) / rng.uniform(1.0, 4.0)) ** 2)
+            sub += rng.uniform(0, 2.0) + rng.normal(0, 0.02, npoint)
+        elif k < 85:
+            sub = rng.normal(0, 1.0, npoint)
+        else:
+            sub = rng.uniform(-1, 1) * pos + rng.normal(0, 0.05, npoint)
+        list_data = (sub - np.min(sub)) / np.std(sub)
+        list_x = np.arange(npoint) - npoint // 2
+        p0 = [1.0, 1.0, 0.0, 0.0]
+        for func, rows in ((_gauss, out), (_gauss_products, out_products)):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                try:
+                    popt = optimize.curve_fit(func, list_x, list_data,
+                                              p0=p0)[0]
+                    check = 1.0
+                except Exception:
+                    popt, check = np.zeros(4), 0.0
+                _, _, info, _, ier = optimize.leastsq(
+                    lambda p: func(list_x, *p) - list_data, p0, full_output=1)
+            rows.append(list(popt) + [check, ier, info["nfev"]])
+        row = np.full(width + 1, np.nan)
+        row[0] = npoint
+        row[1:npoint + 1] = list_data
+        data.append(row)
+    save("curve_fit_data", data)
+    save("curve_fit_out", out)
+    save("curve_fit_products_out", out_products)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     gen_polyfit(np.random.default_rng(1001))
@@ -251,6 +309,7 @@ def main():
     gen_stats(np.random.default_rng(1004))
     gen_minimize(np.random.default_rng(1005))
     gen_fsolve(np.random.default_rng(1006))
+    gen_curve_fit(np.random.default_rng(1007))
 
 
 if __name__ == "__main__":
