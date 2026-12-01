@@ -351,6 +351,11 @@ def gen_chessboard(images):
         save(f"chessboard_{k}_out", res)
         par.append([img, float(smooth), float(bgr == "bright"), sigma])
     save("chessboard_par", par, np.float64)
+    # An image of many buffers (np.mean sums in runs of 8192); every sample
+    # is divided by that mean, so a 16th of them shows its last bit.
+    res = lp.convert_chessboard_to_linepattern(images[2])
+    assert res.dtype == np.float32
+    save("chessboard_runs_out", res[::16, ::16])
     return len(cases)
 
 

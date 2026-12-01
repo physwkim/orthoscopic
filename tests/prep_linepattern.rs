@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use ndarray::{Array1, Array2};
+use ndarray::{s, Array1, Array2};
 use ndarray_npy::{read_npy, ReadNpyExt};
 use orthoscopic::prep::linepattern::{
     calc_slope_distance_hor_lines, calc_slope_distance_ver_lines,
@@ -337,6 +337,20 @@ fn convert_chessboard_to_linepattern_cases() {
         }
     }
     report("convert_chessboard_to_linepattern", failures);
+}
+
+/// The normalising mean runs over many numpy buffers; its last bit shows in
+/// every sample.
+#[test]
+fn convert_chessboard_to_linepattern_sums_in_numpy_runs() {
+    let got =
+        convert_chessboard_to_linepattern(image(2.0, false).view(), true, Background::Bright, 3.0)
+            .unwrap();
+    let got = got.slice(s![..;16, ..;16]);
+    let want: Array2<f32> = load("chessboard_runs_out");
+    assert_eq!(got.dim(), want.dim());
+    let differ = got.iter().zip(&want).filter(|(g, w)| g != w).count();
+    assert_eq!(differ, 0, "of {} samples", want.len());
 }
 
 #[test]
