@@ -14,7 +14,8 @@ fn load<A: ReadNpyExt>(name: &str) -> A {
     read_npy(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// Compares one sinogram to 1e-5 relative + 1e-6 absolute.
+/// Compares one sinogram bit for bit: a sample one ulp off moves the
+/// sub-pixel line positions discorpy reads from it.
 fn check(kind: &str, name: &str, tag: &str, circle: bool) {
     let mat: Array2<f32> = load(&format!("radon_{kind}_{name}_mat"));
     let theta: Array1<f64> = load(&format!("radon_{kind}_{name}_{tag}_theta"));
@@ -22,10 +23,9 @@ fn check(kind: &str, name: &str, tag: &str, circle: bool) {
     let got = ski::radon(mat.view(), &theta.to_vec(), circle).unwrap();
     assert_eq!(got.dim(), want.dim(), "{tag}: shape");
     for ((at, &g), &w) in got.indexed_iter().zip(want.iter()) {
-        let (g, w) = (f64::from(g), f64::from(w));
         assert!(
-            (g - w).abs() <= 1e-6 + 1e-5 * w.abs(),
-            "{tag}: {at:?} (angle {}): got {g}, want {w}",
+            g == w,
+            "{tag}: {at:?} (angle {}): got {g:e}, want {w:e}",
             theta[at.1]
         );
     }

@@ -77,9 +77,13 @@ pub fn radon(image: ArrayView2<f32>, theta_deg: &[f64], circle: bool) -> Result<
                 let (min_r, min_c) = (r.floor() as i64, c.floor() as i64);
                 let (max_r, max_c) = (r.ceil() as i64, c.ceil() as i64);
                 let (dr, dc) = (r - min_r as f32, c - min_c as f32);
-                let top = (1.0 - dc) * pixel(min_r, min_c) + dc * pixel(min_r, max_c);
-                let bottom = (1.0 - dc) * pixel(max_r, min_c) + dc * pixel(max_r, max_c);
-                let v = f64::from(1.0 - dr) * f64::from(top) + f64::from(dr) * f64::from(bottom);
+                // skimage's bilinear_interpolation keeps `top` and `bottom`
+                // in double: `1 - d` and its product are double, `d * pixel`
+                // is a float product widened afterwards.
+                let left = 1.0 - f64::from(dc);
+                let row =
+                    |r: i64| left * f64::from(pixel(r, min_c)) + f64::from(dc * pixel(r, max_c));
+                let v = (1.0 - f64::from(dr)) * row(min_r) + f64::from(dr) * row(max_r);
                 *sum += v as f32;
             }
         }
