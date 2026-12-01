@@ -1,0 +1,13 @@
+[package]
+name = "orthoscopic"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/physwkim/orthoscopic"
+description = "Camera calibration and lens-distortion correction (a Rust port of discorpy)"
+keywords = ["distortion", "calibration", "tomography", "lens", "imaging"]
+categories = ["science", "multimedia::images"]
+readme = "README.md"
+
+[dependencies]
