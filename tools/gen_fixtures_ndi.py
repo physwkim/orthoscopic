@@ -249,6 +249,38 @@ def zoom_rotate():
             save(f"rotate_{name}_{tag}", ndi.rotate(mat, angle, reshape=False), np.float32)
 
 
+PAD_MODES = ("constant", "edge", "reflect", "symmetric", "mean", "linear_ramp")
+
+
+# --- np.pad, np.gradient, fft2, ifft2
+@family
+def numpy_routines():
+    rng = np.random.default_rng(61)
+    mat = grey(62, (9, 12))
+    line = np.cumsum(rng.standard_normal(11)) + 3.0
+    save("pad_mat", mat, np.float32)
+    save("pad_line", line, np.float64)
+    save("pad_single", mat[:1, :], np.float32)
+    for mode in PAD_MODES:
+        save(f"pad_mat_{mode}_narrow", np.pad(mat, ((3, 5), (4, 2)), mode=mode), np.float32)
+        save(f"pad_mat_{mode}_wide", np.pad(mat, ((20, 11), (13, 30)), mode=mode), np.float32)
+        save(f"pad_mat_{mode}_onesided", np.pad(mat, ((0, 0), (2, 0)), mode=mode), np.float32)
+        save(f"pad_single_{mode}", np.pad(mat[:1, :], ((2, 3), (1, 1)), mode=mode), np.float32)
+        save(f"pad_line_{mode}_narrow", np.pad(line, (4, 4), mode), np.float64)
+        save(f"pad_line_{mode}_wide", np.pad(line, (25, 13), mode), np.float64)
+    for name, shape in (("odd", (17, 23)), ("even", (32, 20)), ("thin", (2, 5))):
+        mat = grey(63, shape)
+        d_row, d_col = np.gradient(mat)
+        save(f"gradient_{name}_mat", mat, np.float32)
+        save(f"gradient_{name}_row", d_row, np.float32)
+        save(f"gradient_{name}_col", d_col, np.float32)
+    for name, shape in (("even", (16, 24)), ("odd", (15, 21)), ("prime", (13, 64))):
+        mat = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+        for tag, arr in (("in", mat), ("fft2", fftpack.fft2(mat)), ("ifft2", fftpack.ifft2(mat))):
+            save(f"fft_{name}_{tag}_re", arr.real, np.float64)
+            save(f"fft_{name}_{tag}_im", arr.imag, np.float64)
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     for func in FAMILIES:
