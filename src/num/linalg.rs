@@ -24,6 +24,9 @@ fn jacobi_svd(rows: usize, cols: usize, mut u: Vec<f64>) -> Result<JacobiSvd> {
         v[j + j * cols] = 1.0;
     }
     const MAX_SWEEPS: usize = 60;
+    // The computed dot product of two orthogonal columns carries rounding
+    // noise of this relative size; a tighter bound never settles.
+    let tol = rows as f64 * f64::EPSILON;
     let mut converged = cols < 2;
     for _ in 0..MAX_SWEEPS {
         if converged {
@@ -39,7 +42,7 @@ fn jacobi_svd(rows: usize, cols: usize, mut u: Vec<f64>) -> Result<JacobiSvd> {
                     beta += uq * uq;
                     gamma += up * uq;
                 }
-                if gamma == 0.0 || gamma.abs() <= f64::EPSILON * (alpha * beta).sqrt() {
+                if gamma == 0.0 || gamma.abs() <= tol * (alpha * beta).sqrt() {
                     continue;
                 }
                 converged = false;
