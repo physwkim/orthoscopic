@@ -97,7 +97,7 @@ fn visit(file: &H5File, group: &H5Group, prefix: &str, out: &mut Vec<Node>) -> R
             let datatype = data.datatype().map_err(invalid)?;
             out.push(Node {
                 key,
-                dataset: Some((data.shape(), dtype_name(&datatype))),
+                dataset: Some((dims(&data)?, dtype_name(&datatype))),
                 children: Vec::new(),
             });
         }
@@ -196,8 +196,20 @@ fn get_key(nodes: &[Node]) -> Option<String> {
     })
 }
 
+/// The dimensions of `data`, as the `usize` this module indexes with.
+fn dims(data: &H5Dataset) -> Result<Vec<usize>> {
+    let shape = data.shape().map_err(invalid)?;
+    Ok(shape.into_iter().map(|d| d as usize).collect())
+}
+
+/// Positions or extents as rust-hdf5 takes them.
+fn wide(at: &[usize]) -> Vec<u64> {
+    at.iter().map(|&d| d as u64).collect()
+}
+
 /// A block of any numeric dataset as `f32`, converted as numpy casts.
 fn read_f32(data: &H5Dataset, starts: &[usize], counts: &[usize]) -> Result<Vec<f32>> {
+    let (starts, counts) = (&wide(starts), &wide(counts));
     let floats = |v: Vec<f64>| v.into_iter().map(|x| x as f32).collect();
     match data.datatype().map_err(invalid)? {
         DatatypeMessage::FloatingPoint { .. } => data
@@ -266,7 +278,7 @@ pub fn load_hdf_file(
             "Couldn't open object with the key path: {key_path}"
         ))
     })?;
-    let shape = data.shape();
+    let shape = dims(&data)?;
     if shape.len() == 2 {
         let mat = read_f32(&data, &[0, 0], &shape)?;
         return Array2::from_shape_vec((shape[0], shape[1]), mat)
@@ -373,8 +385,8 @@ fn create_dataset<T: H5Type>(
         .ok_or_else(|| invalid(format!("not a key path: {key:?}")))?;
     create_groups(file, made, groups)?;
     match made.get(&groups.join("/")) {
-        Some(group) => group.new_dataset::<T>().shape(shape).create(name),
-        None => file.new_dataset::<T>().shape(shape).create(name),
+        Some(group) => group.new_dataset::<T>().shape(wide(shape)).create(name),
+        None => file.new_dataset::<T>().shape(wide(shape)).create(name),
     }
     .map_err(invalid)
 }
@@ -450,7 +462,11 @@ impl HdfStream {
         starts[0] = index;
         counts[0] = 1;
         self.dataset
-            .write_slice(&starts, &counts, &mat.iter().copied().collect::<Vec<f32>>())
+            .write_slice(
+                &wide(&starts),
+                &wide(&counts),
+                &mat.iter().copied().collect::<Vec<f32>>(),
+            )
             .map_err(invalid)
     }
 

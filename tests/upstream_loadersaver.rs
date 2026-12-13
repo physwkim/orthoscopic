@@ -170,7 +170,7 @@ fn test_load_hdf_file() {
 fn test_load_hdf_object() {
     let file_path = fixtures::path("losa_2d.hdf");
     let data = losa::load_hdf_object(&file_path, "entry/data").unwrap();
-    assert!(data.shape() == [64, 64]);
+    assert!(data.shape().unwrap() == [64, 64]);
     let invalid = losa::load_hdf_object(&file_path, "entry/data1");
     assert!(matches!(invalid, Err(Error::InvalidParam(_))));
 }
