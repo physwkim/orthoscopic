@@ -154,7 +154,7 @@ fn load_hdf_file_rejects() {
 fn load_hdf_object_reads_blocks() {
     let full: Array3<f32> = npy("hdf_full");
     let data = losa::load_hdf_object(fixture("data.hdf"), "entry/data").unwrap();
-    assert_eq!(data.shape(), [5, 6, 7]);
+    assert_eq!(data.shape().unwrap(), [5, 6, 7]);
     let block: Vec<f32> = data.read_slice(&[3, 0, 0], &[1, 6, 7]).unwrap();
     assert_eq!(
         block,

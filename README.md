@@ -8,7 +8,7 @@ reconstructed slices.
 
 ```toml
 [dependencies]
-orthoscopic = "0.1"
+orthoscopic = "0.2"
 ```
 
 ```rust,no_run
